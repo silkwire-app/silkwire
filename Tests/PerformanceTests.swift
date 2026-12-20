@@ -2,7 +2,7 @@ import Foundation
 
 @main struct PerformanceTests {
     @MainActor static func main() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("silkwire-performance-\(UUID())")
+        let root = SilkwireTemporary.directory.appendingPathComponent("silkwire-performance-\(UUID())")
         let store = ConversationStore(directory: root)
         let prose = String(repeating: "A measured native workspace keeps typing and scrolling responsive. ", count: 8)
         let imageBytes = Data(repeating: 77, count: 300000)
@@ -65,7 +65,15 @@ import Foundation
         slow.shutdown()
         // Regression: pressing Send while every save is slow must not freeze the window, must put
         // the message on disk before any dispatch attempt, and must not allow a second Send.
-        let sender = ConversationStore(directory: root.appendingPathComponent("send-under-load"))
+        func teamStore(_ name: String) throws -> ConversationStore {
+            let directory = root.appendingPathComponent(name)
+            var team = Project(); team.name = "Synthetic send team"
+            var room = Conversation(); room.projectID = team.id
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(ConversationWorkspace(activeID: room.id, conversations: [room], projects: [team])).write(to: directory.appendingPathComponent("workspace.json"))
+            return ConversationStore(directory: directory)
+        }
+        let sender = try teamStore("send-under-load")
         for agent in sender.participants { sender.seats[agent]?.state = "connected" }
         sender.conversation.draft = "A few hundred words typed while saves are slow."
         precondition(sender.canSend, "fixture should allow Send")
@@ -83,7 +91,7 @@ import Foundation
         precondition(sender.conversation.draft.hasPrefix("A few hundred words"), "draft kept until a room accepts it")
         sender.shutdown()
         // Stop while the message is still saving: nothing dispatches and the draft is kept.
-        let stopper = ConversationStore(directory: root.appendingPathComponent("stop-while-saving"))
+        let stopper = try teamStore("stop-while-saving")
         for agent in stopper.participants { stopper.seats[agent]?.state = "connected" }
         stopper.conversation.draft = "Stop me before I go"
         stopper.persistenceQueue.async { Thread.sleep(forTimeInterval: 1.5) }

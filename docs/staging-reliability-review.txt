@@ -40,7 +40,7 @@ NativeEveTransportTests uses an in-memory WebSocket boundary with the actual pro
 
 Future source recovery
 
-Clean Staging builds retain Contents/Resources/Source/source.bundle and manifest.json inside the signed bundle. The manifest binds the complete committed Git history at HEAD to the build's exact source digest. Modified Staging sources must be checkpointed before packaging; source changes during compilation fail the build. Project settings offers Recover exact installed Staging source. It verifies signature/provenance, restores a new independent directory and preserved/installed-<revision> branch, and checks revision/digest before connecting it read-only. It never resets another checkout or unfinished branch. SourceArchiveRoundTripTests verifies recovery from the actual signed candidate.
+Clean Staging builds retain Contents/Resources/Source/source.snapshot.json and manifest.json inside the signed bundle. The manifest binds exact committed files (including tests/docs, but no Git history) to the build's original revision and complete source digest. Recovery verifies signature, archive hash, every file and the full digest before initializing a new independent snapshot repository. Its actual new root identity is recorded separately from original-build provenance; historical ancestry is not recovered. It never resets another checkout. SourceArchiveRoundTripTests verifies the actual signed candidate, and its combined candidate/source proof restores and builds inside a sandbox denying original checkout, shared Git, home/cache and network access. See SOURCE-SNAPSHOT-RECOVERY.md.
 
 Restore path and delivery
 

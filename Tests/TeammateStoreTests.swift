@@ -89,7 +89,7 @@ import AppKit
         store.send()
         try await wait("reply streaming") { store.activeReplyMessageID != nil }
         let active = store.conversation.messages.first { $0.id == store.activeReplyMessageID }
-        try check(active?.author == "Eve" && active?.state == "streaming", "active reply identifies the teammate reply being written")
+        try check(active?.author == names["eve"]! && active?.state == "streaming", "active reply identifies the teammate reply being written")
         let prompt = made["eve"]?.prompts.first ?? ""
         try check(prompt.contains("\"transcriptState\":\"streaming\"") && prompt.contains("\"transcriptState\":\"interrupted\"") && prompt.contains("\"transcriptState\":\"completed\""), "running, stopped and finished receipts are all shared with their states")
         try check(completionCalls == 0, "notification/chime completion hook waits for the whole turn")

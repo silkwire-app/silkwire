@@ -23,8 +23,9 @@ import Foundation
         check(SiloIdentity.colorName(focusedAgent: nil, names: names) == nil, "team rooms use the Silkwire accent")
         check(SiloIdentity.colorName(focusedAgent: "stranger", names: names) == nil, "unknown teammate falls back to the accent safely")
 
-        check(SiloLayout.minimumColumnWidth == 460, "a conversation column is never narrower than 460 points")
-        check(SiloLayout.fitsSideBySide(availableWidth: 920) && !SiloLayout.fitsSideBySide(availableWidth: 919), "two columns appear side by side only when both fit at full minimum width")
+        // Polish 3: one whole Narrow room (520) inside its margins.
+        check(SiloLayout.minimumColumnWidth == 548, "a conversation column is never narrower than 548 points")
+        check(SiloLayout.fitsSideBySide(availableWidth: 1096) && !SiloLayout.fitsSideBySide(availableWidth: 1095), "two columns appear side by side only when both fit at full minimum width")
         check(!SiloLayout.fitsSideBySide(availableWidth: .infinity) && !SiloLayout.fitsSideBySide(availableWidth: 2000, columns: 0), "nonsense widths never claim columns fit")
         let app = try String(contentsOf: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Sources/Silkwire/SilkwireApp.swift"), encoding: .utf8)
         check(!app.contains("siloStrip"), "room-color strips are gone (name and single pill identify the room)")

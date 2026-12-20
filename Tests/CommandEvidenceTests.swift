@@ -15,7 +15,7 @@ import Foundation
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("hello\n".utf8).write(to: source.appendingPathComponent("greeting.txt"))
         let env = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
-        for args in [["init"], ["add", "greeting.txt"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "commit", "-m", "Fixture"]] {
+        for args in [["init"], ["add", "greeting.txt"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-m", "Fixture"]] {
             guard try await NativeProcess.run(executable: "/usr/bin/git", arguments: args, directory: source, environment: env).exitCode == 0 else { throw nativeFailure("Cannot prepare synthetic Git fixture.") }
         }
         var latest: [String: Any] = [:]

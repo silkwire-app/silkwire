@@ -60,5 +60,28 @@ import Foundation
         precondition(rejection.contains("after optional Silkwire history was removed") && rejection.contains("Your message uses 23000") && transports["codex"]!.prompts.count == before)
         print("PASS unavoidable required-input overflow is accurately explained and never dispatched")
         room.close()
+
+        // A named record reaches every transport even beside a 12,000-character attachment.
+        var groupEvents: [[String: Any]] = [], groupTransports: [String: BudgetTransport] = [:]
+        let group = NativeRoom(emit: { groupEvents.append($0) }, factory: { agent, _ in let value = BudgetTransport(); groupTransports[agent] = value; return value }, trustedStorage: storage, trustedSandbox: stage)
+        await group.dispatch(["action": "connect", "conversationID": UUID().uuidString.lowercased(), "participants": agents, "projectBrief": "ESSENTIAL-REQUIRED-CONSTRAINT: protect regular Silkwire and accounts.", "projectFolders": [["id": "source", "name": "Staging source", "root": source.path]], "trustedFolderIDs": ["source"]])
+        let record = "- [decision] NAMED-RECORD-7741: the team kept Midnight as the default theme."
+        let fullMemory = record + String(repeating: "\n- [build] routine saved note", count: 130)
+        let sheet = String(repeating: "attached ", count: 1333)
+        let wide = UUID().uuidString
+        await group.dispatch(["action": "send", "requestId": wide, "text": "What did we decide about the theme?", "targets": agents, "projectMemory": String(fullMemory.prefix(TeamMemory.deliveredLimit)), "attachments": [["name": "sheet.txt", "mimeType": "text/plain", "data": Data(sheet.utf8).base64EncodedString()]]])
+        for _ in 0..<500 {
+            if groupEvents.contains(where: { $0["type"] as? String == "settled" && $0["requestId"] as? String == wide }) || groupEvents.contains(where: { $0["type"] as? String == "rejected" }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let refused = groupEvents.last { $0["type"] as? String == "rejected" }?["message"] as? String
+        precondition(refused == nil, "A 12,000-character attachment was refused: " + (refused ?? ""))
+        for agent in agents {
+            let sent = groupTransports[agent]?.prompts.first ?? ""
+            print("\(agent) prompt with attachment: \(sent.utf16.count) characters")
+            precondition(sent.utf16.count <= 32000 && sent.contains("NAMED-RECORD-7741") && sent.contains(sheet), "\(agent) did not receive both the record and the attachment")
+        }
+        print("PASS a named record reaches every transport beside a 12,000-character attachment")
+        group.close()
     }
 }

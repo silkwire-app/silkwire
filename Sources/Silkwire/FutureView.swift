@@ -7,6 +7,7 @@ import SwiftUI
 struct FutureDrawer: View {
     @ObservedObject var future: FutureStore
     @ObservedObject var store: ConversationStore
+    var focusedItem: UUID? = nil
     var openInAlexandria: (UUID) -> Void
     var close: () -> Void
     @State private var expanded: Set<UUID> = []
@@ -16,8 +17,12 @@ struct FutureDrawer: View {
     @State private var editing: FutureEdit?
     @State private var editingStars = false
     @State private var starsEdit: NorthStarsEdit?
-    @AppStorage("future.completedShown") private var completedShown = true
+    @AppStorage("future.completedShown", store: SilkwireDefaults.store) private var completedShown = true
     private var projectID: UUID? { store.activeProject?.id }
+    private var reachableFocus: UUID? {
+        guard let focusedItem, (future.open + future.done).contains(where: { $0.id == focusedItem }) else { return nil }
+        return focusedItem
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -34,6 +39,7 @@ struct FutureDrawer: View {
                 Divider()
             }
             if let projectID {
+                ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         northStars
@@ -44,7 +50,7 @@ struct FutureDrawer: View {
                                 .font(.callout).foregroundStyle(.secondary).padding(.vertical, 4)
                         }
                         ForEach(Array(future.open.enumerated()), id: \.element.id) { index, item in
-                            row(item, index: index, count: future.open.count, projectID: projectID)
+                            row(item, index: index, count: future.open.count, projectID: projectID).id(item.id)
                         }
                         Divider().padding(.vertical, 6)
                         Button { completedShown.toggle() } label: {
@@ -58,10 +64,21 @@ struct FutureDrawer: View {
                         if completedShown {
                             if future.done.isEmpty { Text("Finished items land here.").font(.caption).foregroundStyle(.secondary) }
                             ForEach(Array(future.done.enumerated()), id: \.element.id) { index, item in
-                                row(item, index: index, count: future.done.count, projectID: projectID)
+                                row(item, index: index, count: future.done.count, projectID: projectID).id(item.id)
                             }
                         }
                     }.padding(14)
+                }
+                .onChange(of: reachableFocus, initial: true) { _, id in
+                    guard let id else { return }
+                    if future.done.contains(where: { $0.id == id }) { completedShown = true }
+                    expanded.insert(id)
+                    Task { @MainActor in
+                        await Task.yield()
+                        guard reachableFocus == id else { return }
+                        proxy.scrollTo(id, anchor: .top)
+                    }
+                }
                 }
             } else {
                 Text("Choose a project to see its Future.").foregroundStyle(.secondary).padding(14)
@@ -81,7 +98,6 @@ struct FutureDrawer: View {
         .onAppear { future.attach(store); future.migrateLegacyIfNeeded() }
         .onChange(of: store.activeProject?.id) { _, _ in expanded = []; future.attach(store); future.migrateLegacyIfNeeded() }
         .onChange(of: store.libraryPages) { _, _ in future.refresh() }
-        .onExitCommand { close() }
         .sheet(item: $editing) { edit in
             FutureEditor(item: edit.item) { updated in future.saveEdit(updated, basedOn: edit) }
         }
@@ -112,7 +128,8 @@ struct FutureDrawer: View {
                     .help("Open the Future page in Alexandria").accessibilityLabel("Open in Alexandria")
             }
             Button { close() } label: { Image(systemName: "xmark") }
-                .help("Close Future").accessibilityLabel("Close Future")
+                .help("Close Future · Esc").accessibilityLabel("Close Future")
+                .agentTestMark("future.close")
         }.buttonStyle(.borderless).padding(.horizontal, 14).padding(.vertical, 12)
     }
     private static let relative: RelativeDateTimeFormatter = { let f = RelativeDateTimeFormatter(); f.unitsStyle = .short; return f }()

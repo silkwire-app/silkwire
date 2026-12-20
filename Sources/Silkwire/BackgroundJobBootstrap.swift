@@ -76,6 +76,7 @@ import Foundation
     }
     private func openHost(_ conversationID: UUID) async throws {
         guard let store, let projectID = store.backgroundJobProject(conversationID) else { throw BackgroundWorkError.unavailable }
+        try await store.ensureLegacyClaimMigration()
         let planned = try store.backgroundJobStorage(conversationID)
         for name in ["ledger", "builder-runs"] where !FileManager.default.fileExists(atPath: planned.appendingPathComponent(name).path) {
             try FileManager.default.createDirectory(at: planned.appendingPathComponent(name), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -89,6 +90,6 @@ import Foundation
         let bridge = self.bridge
         _ = try await injection.openNativeBuilderHost(originatingConversationID: conversationID, storage: storage, builderStorageRoot: builderRoot,
             authorize: { await bridge.authorize($0) }, resolve: { try await bridge.resolve($0) }, plan: { try await bridge.plan($0) },
-            verifyExit: verification.verifyExit, verifyRecovery: verification.verifyRecovery)
+            verifyExit: verification.verifyExit, verifyRecovery: verification.verifyRecovery, retainClaim:bridge.retainClaim, claims:RepositoryClaims(root:RepositoryClaims.directory(store.workspaceSandbox)))
     }
 }

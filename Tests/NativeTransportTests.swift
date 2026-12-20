@@ -92,6 +92,7 @@ import Darwin
                 json(["method": "item/agentMessage/delta", "params": ["threadId": "fixture-thread", "turnId": turn, "delta": "Fixture reply"]])
                 json(["id": 999, "method": "unknown/runtimeTool", "params": ["threadId": "fixture-thread", "turnId": turn]])
                 var terminal: [String: Any] = ["id": turn, "status": "completed"]
+                if FileManager.default.fileExists(atPath: directory + "/refusal-mode") { terminal["status"] = "failed"; terminal["error"] = ["category": "misalignmentPolicyViolation", "message": "blocked by our safety systems: potentially unintended activity FAKE_SECRET", "token": "FAKE_SECRET"] }
                 if imageMode { terminal["items"] = [["type": "userMessage", "content": [["type": "image", "url": imageEcho + imageEcho]]]] }
                 json(["method": "turn/completed", "params": ["threadId": "fixture-thread", "turn": terminal]])
                 result = ["turn": ["id": turn]]
@@ -120,6 +121,9 @@ import Darwin
         _ = readLine()
         json(["type": "system", "subtype": "init", "session_id": id, "tools": FileManager.default.fileExists(atPath: FileManager.default.currentDirectoryPath + "/claude-tool-mode") ? ["Shell"] : []])
         json(["type": "stream_event", "event": ["delta": ["type": "text_delta", "text": "Fixture reply"]]])
+        if FileManager.default.fileExists(atPath: FileManager.default.currentDirectoryPath + "/refusal-mode") {
+            json(["type": "result", "is_error": true, "error": ["category": "refusal", "message": "FAKE_SECRET"]]); return
+        }
         json(["type": "result", "subtype": "success", "is_error": false, "result": "Fixture reply"])
     }
     @MainActor static func main() async throws {
@@ -188,6 +192,25 @@ import Darwin
         let detail = try await codex.connectionDetail()
         try check(detail.signedIn && detail.models.count == 1 && detail.usage.first?.remainingPercent == 88, "connection catalog uses included account and usage")
         codex.close()
+        let refusedDirectory = cwd.appendingPathComponent("refused-events")
+        try FileManager.default.createDirectory(at: refusedDirectory, withIntermediateDirectories: true)
+        try Data().write(to: refusedDirectory.appendingPathComponent("refusal-mode"))
+        for agent in ["codex", "claude"] {
+            let transport: NativeAgentTransport = agent == "codex" ? NativeCodexTransport(directory: refusedDirectory, executable: executable) : NativeClaudeTransport(directory: refusedDirectory, executable: executable)
+            var received = "", failure: ProviderTurnFailure?, disconnected = false
+            transport.eventHandler = { event in switch event {
+            case .delta(let text): received += text
+            case .providerFailure(let value): failure = value
+            case .disconnected: disconnected = true
+            default: break
+            } }
+            let original = try await transport.connect(nil, capabilities: "Synthetic only")
+            try await transport.send(text: "Synthetic refusal\n", requestID: UUID().uuidString, attachments: [], capabilities: "Synthetic only")
+            for _ in 0..<200 where failure == nil { try await Task.sleep(for: .milliseconds(20)) }
+            try check(failure?.kind == .refusal && received == "Fixture reply" && !disconnected, agent + " structured midstream refusal preserves received partial and healthy connection")
+            try check(failure?.details.contains("FAKE_SECRET") == false && transport.identity?.id == original.id, agent + " sanitized details and no session reset")
+            transport.close()
+        }
         let imageDirectory = cwd.appendingPathComponent("image-events")
         try FileManager.default.createDirectory(at: imageDirectory, withIntermediateDirectories: true)
         try Data().write(to: imageDirectory.appendingPathComponent("early-image-mode"))
@@ -261,11 +284,11 @@ import Darwin
         try Data().write(to: cwd.appendingPathComponent("claude-tool-mode"))
         let unsafeClaude = NativeClaudeTransport(directory: cwd, executable: executable)
         var unsafeClaudeStatus = ""
-        unsafeClaude.eventHandler = { if case .finished(let status, _) = $0 { unsafeClaudeStatus = status } }
+        unsafeClaude.eventHandler = { if case .disconnected = $0 { unsafeClaudeStatus = "disconnected" } }
         _ = try await unsafeClaude.connect(nil, capabilities: "No tools")
         try await unsafeClaude.send(text: "Synthetic fixture\n", requestID: "unsafe-claude", attachments: [], capabilities: "No tools")
         for _ in 0..<100 where unsafeClaudeStatus.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
-        try check(unsafeClaudeStatus == "failed", "Claude fails closed when init exposes a runtime tool"); unsafeClaude.close()
+        try check(unsafeClaudeStatus == "disconnected", "Claude fails closed and reports confirmed helper shutdown when init exposes a runtime tool"); unsafeClaude.close()
         let blockedDirectory = cwd.appendingPathComponent("blocked")
         try FileManager.default.createDirectory(at: blockedDirectory, withIntermediateDirectories: true)
         let blocked = NativeCodexTransport(directory: blockedDirectory, executable: executable)

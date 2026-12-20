@@ -48,7 +48,7 @@ import Foundation
         check(parsed(#"<<COMPUTER {"action":"wait","seconds":2.5}>>"#)?.seconds == 2.5, "wait")
         let shell = parsed(#"<<COMPUTER {"action":"shell","command":"swift Scripts/build.swift --staging && echo done >> log.txt","cwd":"~/Projects/silkwire","timeout":900}>>"#)
         check(shell?.command == "swift Scripts/build.swift --staging && echo done >> log.txt" && shell?.cwd == "~/Projects/silkwire" && shell?.timeout == 900, "shell command with cwd and timeout")
-        let read = parsed(#"<<COMPUTER {"action":"read","path":"/Users/alex/Projects/silkwire/README.md","startLine":10,"lineCount":50}>>"#)
+        let read = parsed(#"<<COMPUTER {"action":"read","path":"/Users/fixture/Projects/silkwire/README.md","startLine":10,"lineCount":50}>>"#)
         check(read?.startLine == 10 && read?.lineCount == 50, "read a file range")
         check(parsed(#"<<COMPUTER {"action":"write","path":"~/Projects/notes.txt","content":"line\n"}>>"#)?.content == "line\n", "write a file")
         let task = parsed(#"<<COMPUTER {"action":"task","state":"start","title":"Build and test Staging"}>>"#)
@@ -110,7 +110,7 @@ import Foundation
         check(refused("<<COMPUTER {\"action\":\"click\",\"x\":1,\"y\":2,\"reason\":\"" + String(repeating: "r", count: 301) + "\"}>>"), "long reasons are refused")
 
         // Home-relative paths expand; plain-English summaries name what happens.
-        check(ComputerRequest.expand("~/Projects/silkwire", home: "/Users/alex") == "/Users/alex/Projects/silkwire" && ComputerRequest.expand("/etc/hosts", home: "/Users/alex") == "/etc/hosts", "home-relative paths expand")
+        check(ComputerRequest.expand("~/Projects/silkwire", home: "/Users/fixture") == "/Users/fixture/Projects/silkwire" && ComputerRequest.expand("/etc/hosts", home: "/Users/fixture") == "/etc/hosts", "home-relative paths expand")
         check(click?.summary == "Click at (120, 44)" && shell?.summary.hasPrefix("Run `swift Scripts/build.swift") == true && keys?.summary == "Press cmd+shift+t", "summaries describe the action for Jason")
 
         print("ComputerProtocolTests: \(checks) checks, \(failures) failures")

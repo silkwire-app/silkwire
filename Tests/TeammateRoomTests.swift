@@ -97,7 +97,7 @@ final class LoopbackSite: @unchecked Sendable {
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("# Synthetic\n".utf8).write(to: source.appendingPathComponent("README.md"))
         let gitEnv = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
-        for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "commit", "-m", "Synthetic"]] {
+        for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-m", "Synthetic"]] {
             guard try await NativeProcess.run(executable: "/usr/bin/git", arguments: args, directory: source, environment: gitEnv).exitCode == 0 else { throw nativeFailure("git fixture") }
         }
         let sandbox = WorkspaceEnvironment(staging: true, library: stage)
@@ -209,9 +209,9 @@ final class LoopbackSite: @unchecked Sendable {
         """
         let site = try LoopbackSite(page: page)
         let base = "http://127.0.0.1:\(site.port)/"
-        try check((try? NativeWebInspector.validate("https://staging.silkwire.app/", policy: .init())) != nil && (try? NativeWebInspector.validate("https://staging.silkwire.si/pricing", policy: .init())) != nil, "approved staging hosts validate over https")
-        for refused in ["http://staging.silkwire.app/", "https://silkwire.app/", "https://staging.silkwire.app.evil.example/", "https://user:pw@staging.silkwire.app/", "https://staging.silkwire.app:8443/", base, "file:///etc/hosts"] {
-            try check((try? NativeWebInspector.validate(refused, policy: .init())) == nil, "refused URL: " + refused)
+        try check((try? NativeWebInspector.validate("https://fixture-1.example.invalid/", policy: .init(hosts: ["fixture-0.example.invalid", "fixture-1.example.invalid"]))) != nil && (try? NativeWebInspector.validate("https://fixture-0.example.invalid/pricing", policy: .init(hosts: ["fixture-0.example.invalid", "fixture-1.example.invalid"]))) != nil, "approved staging hosts validate over https")
+        for refused in ["http://fixture-1.example.invalid/", "https://silkwire.app/", "https://fixture-1.example.invalid.evil.example/", "https://user:fixture@example.com/", "https://fixture-1.example.invalid:8443/", base, "file:///etc/hosts"] {
+            try check((try? NativeWebInspector.validate(refused, policy: .init(hosts: ["fixture-0.example.invalid", "fixture-1.example.invalid"]))) == nil, "refused URL: " + refused)
         }
         var webEvents: [[String: Any]] = [], webTransport: TeammateFixtureTransport?
         let webRoom = NativeRoom(emit: { webEvents.append($0) }, factory: { agent, _ in

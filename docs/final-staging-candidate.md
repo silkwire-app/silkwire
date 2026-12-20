@@ -7,7 +7,7 @@ Staging library stays at ~/Library/Application Support/Silkwire Staging. Old cop
 and backups in ~/Applications are retained without migration or modification.
 Fixture-injected installation directories continue to select synthetic libraries.
 
-The new GitHubVpsPolicyTests is imported from Claude d57c5b6 (bundle SHA-256
+The new GitHubServerPolicyTests is imported from Claude d57c5b6 (bundle SHA-256
 70c69ee5fd319c1bf3b84b476902a0620d1740c8812754e5661a6eca502915b0).
 Only that additive suite is imported; d990610's merged feature and reviewed controls
 remain. This is not a replacement with Claude's rebased source tree.
@@ -25,7 +25,7 @@ The 42 policy checks are unchanged. Rerun the suite on the host and through
 sandbox-exec with libinfo Mach lookup and network denied; retain the exact profile,
 exit and complete 42-check output before claiming the fix. The optional
 SILKWIRE_POLICY_EXPECT_SANDBOX assertion verifies the kernel boundary without adding
-a policy check. Live GitHub/VPS activity and provider connections are not required.
+a policy check. Live GitHub/Server activity and provider connections are not required.
 
 The receipt must enumerate every suite and known failures. Claude reported four
 pre-existing exit-133 cases: NativeInstalledSmokeTests, NativeSavedConnectionTests,

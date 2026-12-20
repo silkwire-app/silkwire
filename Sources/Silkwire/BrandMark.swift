@@ -78,7 +78,7 @@ enum AriArt {
 /// to show Ari alone. Falls back to the old spider if the artwork can't be drawn.
 struct AriSidebarMark: View {
     @Environment(\.colorScheme) private var scheme
-    @AppStorage("brand.sidebarShowsName") private var showsName = true
+    @AppStorage("brand.sidebarShowsName", store: SilkwireDefaults.store) private var showsName = true
     /// Pulls the name up into the empty canvas below the strand.
     static let nameLift: CGFloat = -5
     var body: some View {

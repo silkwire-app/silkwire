@@ -70,15 +70,20 @@ final class TalkWriteGate: @unchecked Sendable {
             while !predicate() { guard Date() < deadline else { throw nativeFailure("Timed out: " + label) }; try await Task.sleep(for: .milliseconds(5)) }
         }
 
-        // Display: answers to two live messages never trade places across Jason's message.
+        // Display: the room shows the saved order, and a reply is saved where its first words arrive,
+        // so an answer never appears above the message it answers.
         do {
-            let j1 = UUID(), e1 = UUID(), c1 = UUID(), j2 = UUID(), e2 = UUID(), c2 = UUID()
-            let request = [e1: "r1", c1: "r1", e2: "r2", c2: "r2"]
+            func row(_ author: String, _ request: String, _ text: String = "") -> Message { Message(author: author, text: text, state: author == "Jason" ? "sent" : "streaming", requestId: request) }
+            var rows = [row("Jason", "r1", "One"), row("Codex", "r1"), row("Eve", "r1"), row("Jason", "r2", "Two"), row("Codex", "r2"), row("Eve", "r2")]
             // Eve answered both before Codex said a word on the first.
-            let seq = [e1: 1, e2: 2, c1: 3, c2: 4]
-            let order = TranscriptFlow.speakingOrder([j1, c1, e1, j2, c2, e2], id: { $0 }, seq: seq, group: { request[$0] })
-            try check(order == [j1, e1, c1, j2, e2, c2], "replies keep speaking order within their own message, never above Jason's next one")
-            try check(TranscriptFlow.speakingOrder([j1, c1, e1], id: { $0 }, seq: [e1: 1, c1: 2]) == [j1, e1, c1], "without groups the speaking order is unchanged")
+            for (author, request) in [("Eve", "r1"), ("Eve", "r2"), ("Codex", "r1"), ("Codex", "r2")] {
+                let i = rows.firstIndex { $0.author == author && $0.requestId == request }!
+                rows[i].text = "Words"
+                TranscriptFlow.placeFirstWords(&rows, at: i, agentNames: ["Eve", "Codex"])
+            }
+            let order = rows.map { $0.author + ($0.requestId ?? "") }
+            try check(order.filter { $0 != "Jasonr1" && $0 != "Jasonr2" } == ["Ever1", "Ever2", "Codexr1", "Codexr2"], "replies are in the order their words arrived")
+            try check(order.firstIndex(of: "Ever2")! > order.firstIndex(of: "Jasonr2")! && order.firstIndex(of: "Codexr2")! > order.firstIndex(of: "Jasonr2")!, "an answer never appears above the message it answers")
         }
 
         // MARK: Room
@@ -195,7 +200,7 @@ final class TalkWriteGate: @unchecked Sendable {
         try check(of(r14, "finished", "eve").first?["status"] as? String == "unconfirmed" && of(r15, "finished", "eve").first?["status"] as? String == "cancelled" && prompts(eve, r15).isEmpty, "the waiting message is cancelled before dispatch, never sent")
 
         // MARK: Store
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-talk-any-time-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("silkwire-talk-any-time-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let stage = WorkspaceEnvironment(staging: true, library: root.appendingPathComponent("Staging"))
         let library = root.appendingPathComponent("library")
@@ -231,10 +236,10 @@ final class TalkWriteGate: @unchecked Sendable {
         try check(store.conversation.draft.isEmpty && !store.hasQueued && jason("MID-ROUND-ADDITION-447") != nil, "the message goes into the transcript at once; nothing is queued")
         let second = jason("MID-ROUND-ADDITION-447")?.requestId
         try await wait("codex answers mid-round") { reply(second, "Codex")?.state == "completed" }
-        try check(sEve.prompts.count == 1 && store.busy && reply(second, "Eve")?.state == "queued" && (reply(second, "Eve")?.detail ?? "").contains("Waiting"), "Codex answered while Eve is still busy; Eve's copy is shown waiting")
+        try check(sEve.prompts.count == 1 && store.busy && reply(second, names["eve"]!)?.state == "queued" && (reply(second, names["eve"]!)?.detail ?? "").contains("Waiting"), "Codex answered while Eve is still busy; Eve's copy is shown waiting")
         try check(sCodex.storedAtDispatch.allSatisfy { $0 } && !sCodex.storedAtDispatch.isEmpty, "the mid-round message was on disk before it was dispatched")
         try check(jason("MID-ROUND-ADDITION-447")?.state == "sent", "the mid-round message is marked sent")
-        let ordered = store.conversation.messages.filter { $0.author == "Codex" || $0.author == "Eve" }.map(\.requestId)
+        let ordered = store.conversation.messages.filter { $0.author == "Codex" || $0.author == names["eve"]! }.map(\.requestId)
         try check(ordered.firstIndex(of: second) != nil, "replies stay attached to their own message")
         sEve.hold = false; sEve.reply("EVE-LONG-JOB-DONE")
         try await wait("store quiet") { !store.busy }
@@ -244,7 +249,7 @@ final class TalkWriteGate: @unchecked Sendable {
         try check(store.conversation.messages.filter { $0.author != "Jason" }.allSatisfy { $0.state == "completed" }, "every reply completed")
 
         // 9. One teammate's Stop from the store: Eve stops; Codex keeps going; Send waits for Stop.
-        store.setOpenFloor(true)
+        store.setOpenFloor(true); store.setReadFirst(false)
         sEve.hold = true; sCodex.hold = true
         store.conversation.draft = "Both of you, go."
         store.send()
@@ -254,7 +259,7 @@ final class TalkWriteGate: @unchecked Sendable {
         try check(store.stoppingAgents == ["eve"], "Eve is marked stopping")
         store.conversation.draft = "While Eve stops"
         try check(!store.canSend, "a message to a teammate still stopping waits for that Stop")
-        try await wait("eve stopped") { store.conversation.messages.last { $0.author == "Eve" }?.state == "interrupted" }
+        try await wait("eve stopped") { store.conversation.messages.last { $0.author == names["eve"]! }?.state == "interrupted" }
         try check(store.stoppingAgents.isEmpty && store.busy && store.isWorking("codex") && !store.isWorking("eve"), "Eve stopped; Codex is still working")
         store.conversation.recipient = "eve"
         try check(store.canSend, "Eve can be messaged again right away")
@@ -275,7 +280,7 @@ final class TalkWriteGate: @unchecked Sendable {
         let raced = jason("SAVE-RACE-603")?.requestId
         try check(store.canStopTeammate("eve") && sEve.prompts.count == eveBefore, "while the message is saving Eve has it queued and can be stopped")
         store.stopTeammate("eve")
-        try check(reply(raced, "Eve")?.state == "cancelled" && reply(raced, "Codex")?.state == "queued", "Eve's copy is cancelled at once; Codex's is untouched")
+        try check(reply(raced, names["eve"]!)?.state == "cancelled" && reply(raced, "Codex")?.state == "queued", "Eve's copy is cancelled at once; Codex's is untouched")
         try check(!store.isWorking("eve") && store.stoppingAgents.isEmpty, "with nothing else in flight, Eve's Stop finishes immediately")
         gate.release()
         try await wait("save-race settles") { !store.busy }
@@ -285,7 +290,7 @@ final class TalkWriteGate: @unchecked Sendable {
         try check(sCodex.storedAtDispatch.last == true, "it was still saved before dispatch")
         store.conversation.draft = "AFTER-STOP-777"
         store.send()
-        try await wait("message after stop") { !store.busy && reply(jason("AFTER-STOP-777")?.requestId, "Eve")?.state == "completed" }
+        try await wait("message after stop") { !store.busy && reply(jason("AFTER-STOP-777")?.requestId, names["eve"]!)?.state == "completed" }
         // Counted by request: with open floor on, the chime-in round that follows quotes this
         // message in its history, which is context, not a second delivery.
         let after = jason("AFTER-STOP-777")?.requestId?.lowercased()
@@ -319,8 +324,11 @@ final class TalkWriteGate: @unchecked Sendable {
         try check(store.conversation.messages.filter { $0.author == "Jason" && $0.text == "ECHO-CHECK-118" }.count == 1, "re-pressing Send on the same unsaved text doesn't create a second message")
         // 11. That message can't be delivered (Eve drops out); new typing is kept with it.
         store.conversation.draft = "TYPING-THE-NEXT-ONE-905"
+        // Since Nov 8 a reply's end saves before anything follows (afterTurn), and the main thread
+        // waits for that write. A real disk finishes by itself, so the held write is let go from
+        // another thread; releasing it on this one, afterwards, would wait for good.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { gate.release() }
         sEve.eventHandler?(.disconnected(message: "Synthetic connection lost", uncertain: false))
-        gate.release()
         try await wait("rejected settles") { !store.busy }
         try check(store.conversation.draft.contains("ECHO-CHECK-118") && store.conversation.draft.contains("TYPING-THE-NEXT-ONE-905"), "the unsent message returns to the composer without losing what Jason typed since")
         try check(jason("ECHO-CHECK-118")?.state == "failed" && !sEve.prompts.contains { $0.text.contains("ECHO-CHECK-118") }, "it is labelled Not sent and was never dispatched")

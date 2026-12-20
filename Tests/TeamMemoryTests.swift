@@ -62,14 +62,14 @@ import AppKit
         let merged = TeamMemory.merge([old], adding: [MemoryNote(kind: "decision", text: "keep archivo for the wordmark.", author: "Codex"), MemoryNote(kind: "unfinished", text: "Wire memory into replies.", author: "Claude")])
         check(merged.count == 2, "exact repeats are not saved twice")
         let rendered = TeamMemory.render(merged)
-        check(rendered.hasPrefix(TeamMemory.header) && rendered.contains("[unfinished] Wire memory into replies.") && rendered.contains("<<REMEMBER"), "agents receive the notes plus how to save new ones")
+        check(rendered.hasPrefix(TeamMemory.header) && rendered.contains("[unfinished] [Unclassified note] Wire memory into replies.") && rendered.contains("<<REMEMBER"), "agents receive the note, its honest statement label and how to save new ones")
         check((rendered.range(of: "Wire memory")?.lowerBound ?? rendered.endIndex) < (rendered.range(of: "Archivo")?.lowerBound ?? rendered.startIndex), "newest notes come first")
         let crowd = (0..<200).map { MemoryNote(kind: "done", text: "Finished task number \($0) with a reasonably long description attached.", author: "Claude", createdAt: Date(timeIntervalSince1970: Double($0))) }
         let bounded = TeamMemory.render(crowd)
         check(bounded.utf16.count <= TeamMemory.deliveredLimit && bounded.contains("older notes saved but not shown here for length"), "a large memory stays within its budget and says how many older notes were left out")
         check(TeamMemory.render([]).contains("(No saved notes yet.)"), "an empty memory still explains how to save notes")
         let full = TeamMemory.merge((0..<300).map { MemoryNote(kind: $0 == 0 ? "decision" : "done", text: "n\($0)", author: "Eve") }, adding: [MemoryNote(kind: "preference", text: "newest", author: "Eve")])
-        check(full.count == TeamMemory.storedLimit && full.contains { $0.text == "n0" } && full.contains { $0.text == "newest" }, "when full, finished notes make room before decisions")
+        check(full.count == 301 && full.contains { $0.text == "n0" } && full.contains { $0.text == "n1" } && full.contains { $0.text == "newest" }, "no note of any kind is dropped to make room")
 
         // End to end with a restart
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-memory-" + UUID().uuidString)
@@ -91,9 +91,9 @@ import AppKit
         store.send()
         try await wait("first reply") { first["eve"]?.prompts.isEmpty == false && !store.busy }
         check(first["eve"]?.prompts.first?.contains("PROJECT MEMORY") == true && first["eve"]?.prompts.first?.contains("(No saved notes yet.)") == true, "agents see the memory section, empty at first")
-        check(store.activeProject?.memory?.contains { $0.text.contains("MEMORY-TOKEN-417") && $0.kind == "decision" && $0.author == "Eve" } == true, "the note is saved to the Project with its author")
-        let shown = store.conversation.messages.last { $0.author == "Eve" }?.text ?? ""
-        let shownDetail = store.conversation.messages.last { $0.author == "Eve" }?.detail ?? ""
+        check(store.activeProject?.memory?.contains { $0.text.contains("MEMORY-TOKEN-417") && $0.kind == "decision" && $0.author == names["eve"]! } == true, "the note is saved to the Project with its author")
+        let shown = store.conversation.messages.last { $0.author == names["eve"]! }?.text ?? ""
+        let shownDetail = store.conversation.messages.last { $0.author == names["eve"]! }?.detail ?? ""
         check(shownDetail.hasPrefix("Saved 1 team note") && !shown.contains("<<REMEMBER") && !shown.contains("📌"), "Jason sees one quiet saved-note line, not the raw marker or an emoji")
         var edited = store.activeProject!; edited.memory = []
         _ = store.updateProject(edited, reconnect: false)

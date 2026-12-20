@@ -6,7 +6,7 @@ import Foundation
     static func main() throws {
         setbuf(stdout, nil)
         let files = FileManager.default
-        let fixture = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-install-review-" + UUID().uuidString)
+        let fixture = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("silkwire-install-review-" + UUID().uuidString)
         let applications = fixture.appendingPathComponent("Applications")
         let installer = StagingInstaller(applications: applications, processPaths: { [] })
         var count = 0
@@ -65,7 +65,7 @@ import Foundation
         let source = fixture.appendingPathComponent("source")
         try files.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("source".utf8).write(to: source.appendingPathComponent("main.txt"))
-        for args in [["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "commit", "-q", "-m", "fixture"]] { try run("/usr/bin/git", args, at: source) }
+        for args in [["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "-m", "fixture"]] { try run("/usr/bin/git", args, at: source) }
         let digest = try StagingInstaller.sourceDigest(source)
         var built = identityA; built.sourceDigest = digest.digest
         var receipt: [String: Any] = ["id": UUID().uuidString, "owner": "codex", "status": "review", "transfer": ["headCommit": String(repeating: "1", count: 40)]]

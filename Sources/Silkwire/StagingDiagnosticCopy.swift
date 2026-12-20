@@ -2,30 +2,25 @@ import Foundation
 import Darwin
 
 enum StagingDiagnosticCopy {
-    /// A single read sees one atomic saved snapshot. Only the copy is decoded or changed.
+    /// One committed SQLite revision (or atomic JSON snapshot). Only the isolated copy is changed.
     static func create(library: URL, destination: URL, projectID: UUID, workspace: URL) throws -> [String: String] {
         try Task.checkCancellation()
-        let source = library.appendingPathComponent("workspace.json")
-        guard library.standardizedFileURL.resolvingSymlinksInPath() == library.standardizedFileURL,
-              (try source.resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink != true else {
-            throw nativeFailure("Diagnostic copy refused: the Staging library is linked.")
-        }
+        let snapshot = try LibrarySnapshot.read(library: library, projectID: projectID)
         let directory = try privateDestination(workspace: workspace, destination: destination)
         defer { Darwin.close(directory) }
-        let original = try Data(contentsOf: source)
-        var workspace = try JSONDecoder().decode(ConversationWorkspace.self, from: original)
+        var workspace = try JSONDecoder().decode(ConversationWorkspace.self, from: snapshot.data)
         workspace.projects = workspace.projects.filter { $0.id == projectID }
         workspace.conversations = workspace.conversations.filter { $0.projectID == projectID }
         guard workspace.projects.count == 1, let first = workspace.conversations.first else {
-            throw nativeFailure("Diagnostic copy refused: the currently authorized Project has no saved Staging snapshot.")
+            throw nativeFailure("Diagnostic copy refused: the currently authorized Project has no saved \(AppEdition.stagingWord)snapshot.")
         }
         if !workspace.conversations.contains(where: { $0.id == workspace.activeID }) { workspace.activeID = first.id }
         let isolated = try WorkspaceEnvironment.isolatedSnapshot(workspace)
         let copy = try JSONEncoder().encode(isolated)
         try Task.checkCancellation()
         try write(copy, named: "workspace.json", directory: directory)
-        let receipt = ["sourceSnapshotSHA256": StagingInstaller.sha(original), "copySHA256": StagingInstaller.sha(copy), "path": destination.path,
-                       "scope": "Selected Project Staging snapshot only; provider identities and folder permissions removed; original never written"]
+        let receipt = ["sourceSnapshotSHA256": snapshot.sourceSHA256, "sourceKind": snapshot.sourceKind, "copySHA256": StagingInstaller.sha(copy), "path": destination.path,
+                       "scope": "Selected Project \(AppEdition.stagingWord)snapshot only; provider identities and folder permissions removed; original never written"]
         try write(JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys]), named: "diagnostic-copy.json", directory: directory)
         return receipt
     }

@@ -74,6 +74,10 @@ struct HostPrivateCleanupManifest: Codable, Sendable {
     var tracked: [HostProcessToken] = []
     var sealed = false
     var disabledReason: String?
+    /// The boot these process identities belong to. Kernel unique IDs and PID versions
+    /// restart at every boot, so in any other boot they may name unrelated apps. Nil in
+    /// manifests saved by older builds.
+    var bootSession: String? = PhysicalWorkOwnership.currentBoot?.session
     var binding: HostPrivateCleanupBinding {
         .init(identity: identity, workspaceID: workspaceID, jobID: jobID, tag: tag, owner: owner, lineage: lineage)
     }
@@ -265,7 +269,7 @@ struct HostPrivateExecutionCleanup: Sendable {
     var inspect: (@Sendable (HostPrivateCleanupManifest) throws -> [HostProcessToken])? = nil
     var signal: @Sendable (HostProcessToken, Int32) throws -> Void = { try $0.signal($1) }
     var deadlineSeconds: Double = 5
-    func sweep(_ manifest: HostPrivateCleanupManifest) async -> HostPhysicalExit {
+    func sweep(_ manifest: HostPrivateCleanupManifest, verificationOnly: Bool = false) async -> HostPhysicalExit {
         do {
             guard manifest.lineage != nil, manifest.roots != nil else {
                 throw cleanupFailure("Missing private process lineage; ownership stays held.")
@@ -298,8 +302,16 @@ struct HostPrivateExecutionCleanup: Sendable {
                 guard clock.now < deadline else { throw cleanupFailure("Private inspection exceeded the cleanup deadline; ownership stays held.") }
                 if survivors.isEmpty {
                     passes += 1
-                    if passes == 2 { return .privateCleanup(.init(identity: manifest.identity, workspaceID: manifest.workspaceID, jobID: manifest.jobID, evidence: manifest.summary)) }
+                    if passes == 2 {
+                        let evidence = verificationOnly
+                            ? "Two complete kernel-lineage scans confirmed the processes for operation \(manifest.identity.operationID) and its exact attempt have exited."
+                            : manifest.summary
+                        return .privateCleanup(.init(identity: manifest.identity, workspaceID: manifest.workspaceID, jobID: manifest.jobID, evidence: evidence))
+                    }
                 } else {
+                    if verificationOnly {
+                        return .unconfirmed(reason: "The job still has live or possible surviving processes. Retry Release after they exit. " + lastSurvivors)
+                    }
                     passes = 0
                     for process in signalable { try signal(process, SIGKILL) }
                 }
@@ -313,13 +325,26 @@ struct HostPrivateExecutionCleanup: Sendable {
         do {
             let store = HostPrivateCleanupStore(directory: directory)
             guard let manifest = try store.load(.init(record)) else { return nil }
+            // Saved identities are meaningful only in the boot they were saved in. Outside it
+            // they are never inspected, waited on or signalled: they may now belong to
+            // unrelated apps. Work from an earlier boot is freed by the restart sweep instead.
+            // Only a saved boot that matches this one counts. A saved audit token equal to
+            // this process's proves nothing (PIDs and audit fields repeat after a restart),
+            // and this process cleans up its own work from the manifest it holds in memory
+            // (HostLocalExecutionEvidence), never from this saved copy.
+            let current = PhysicalWorkOwnership.currentBoot?.session
+            guard let current, manifest.bootSession == current else {
+                if current == nil { return .unconfirmed(reason: "This Mac didn't say which boot it is in, so Silkwire can't tell whether this work's saved process identities still mean anything. It never inspects or signals them; the hold stays.") }
+                return .unconfirmed(reason: manifest.bootSession.map { "This work's saved process identities are from boot \($0), before this Mac last restarted, so they may now belong to unrelated apps. Silkwire never inspects or signals them; the restart check frees this hold instead." }
+                    ?? "An older Silkwire build saved this work's process identities without recording which boot they belong to, so they may now belong to unrelated apps. Silkwire never inspects or signals them. Restart the Mac: Silkwire clears this hold on the next start.")
+            }
             if let reason = manifest.disabledReason { return .unconfirmed(reason: reason) }
             let inspector = HostPrivateProcessInspector()
             // A new host must not sweep an execution whose original host is alive.
             if !manifest.sealed, try inspector.live(manifest.owner) {
                 return .unconfirmed(reason: "The private execution's original host is still alive; cleanup cannot take over its ownership.")
             }
-            return await sweep(manifest)
+            return await sweep(manifest, verificationOnly: true)
         } catch { return .unconfirmed(reason: "Private recovery evidence unavailable; ownership stays held: " + error.localizedDescription) }
     }
 }

@@ -46,7 +46,11 @@ import Foundation
             precondition(store.conversation.historyContext?["eve"]?.requestID == "fixture-last-eve")
             var project = store.activeProject!; project.folders = []; precondition(store.updateProject(project, reconnect: false))
             precondition(store.activeProject?.connectedFolders.isEmpty == true)
-            precondition(store.conversation.identities["codex"]?.id == "keep-this-session")
+            // The existing SessionNarrowing policy revokes a session that saw
+            // removed folders; the conversation itself must remain intact.
+            precondition(store.conversation.identities["codex"] == nil)
+            precondition(store.conversation.messages.contains { $0.id == room.messages[0].id && $0.text == "Existing answer" })
+            precondition(store.conversation.messages.contains { $0.text == SessionNarrowing.notice })
         }
         let retainedBackup = try Data(contentsOf: root.appendingPathComponent("workspace.pre-workroom.json")); precondition(retainedBackup == original)
         let saved = try JSONDecoder().decode(ConversationWorkspace.self, from: Data(contentsOf: root.appendingPathComponent("workspace.json"))); precondition(saved.version == 5)
@@ -55,6 +59,6 @@ import Foundation
         var rejectedUnicode = false; do { _ = try Attachment.load(unicodeAttachment) } catch { rejectedUnicode = true }; precondition(rejectedUnicode)
         precondition(limitedUTF16(String(repeating: "🕷", count: 1001), to: 2000).utf16.count == 2000)
         precondition(limitedUTF16("A👨‍👩‍👧‍👦B", to: 8) == "A")
-        print("PASS: exact v4 backup; preserved IDs/history/draft/sessions; legacy grant; named roots/brief/Builder grant reopen; shared reads; invalid grants rejected; active Builder fences switching; removal persists without changing sessions")
+        print("PASS: exact v4 backup; preserved IDs/history/draft/sessions; legacy grant; named roots/brief/Builder grant reopen; shared reads; invalid grants rejected; active Builder fences switching; folder removal revokes affected sessions and preserves history")
     }
 }

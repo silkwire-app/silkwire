@@ -45,6 +45,12 @@ import Foundation
         throw nativeFailure("Synthetic reader request budget reached.")
     }
     @MainActor static func main() async throws {
+        // Live providers are opt-in. Keep this the first statement: without
+        // SILKWIRE_LIVE_PROVIDER_TESTS=1 the suite exits 77 (skipped) before any provider exists.
+        guard ProcessInfo.processInfo.environment["SILKWIRE_LIVE_PROVIDER_TESTS"] == "1" else {
+            print("SKIPPED: NativeProjectReaderLiveTests, live providers not enabled. Set SILKWIRE_LIVE_PROVIDER_TESTS=1 to run it against the provider tools signed in on this Mac.")
+            exit(77)
+        }
         setbuf(stdout,nil)
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-reader-live-"+UUID().uuidString)
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)

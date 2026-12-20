@@ -44,9 +44,10 @@ import Foundation
         check(DocumentDetails.split("> to do: call Jason\n> author: Eve\nText").fields.isEmpty, "prose-like quoted lines are never folded")
         // Codex review: no second library panel beside the open page.
         let app = (try? String(contentsOfFile: "Sources/Silkwire/SilkwireApp.swift", encoding: .utf8)) ?? ""
-        check(app.components(separatedBy: "library.open && !readerBeside && mode == AlexandriaMode.").count - 1 == 3, "drawer, Below and Peek panels stay hidden while a page is open beside chat")
-        check(app.contains("if library.open && mode == AlexandriaMode.dock.rawValue && split == nil"), "the Welcome dock steps aside while a page is open beside chat")
-        check(app.contains("readerBeside: split != nil"), "the conversation column is told when the page is beside it")
+        // Panels 1 (Nov 24): Alexandria has one view, its drawer; the list and the page share it.
+        let drawer = (try? String(contentsOfFile: "Sources/Silkwire/PanelDrawer.swift", encoding: .utf8)) ?? ""
+        check(!app.contains("AlexandriaPanel(") && drawer.components(separatedBy: "AlexandriaPanel(").count - 1 == 1, "exactly one Alexandria view: the drawer (no Peek, Below, Dock or Full panel beside it)")
+        check(!app.contains("AlexandriaMode") && !app.contains("readerBeside"), "the rooms are never told a page sits beside them: it opens over them")
         // Jason: Alexandria anchored to the rail at its own width, with a gap after chat.
         let roomy = SiloLayout.sideBySide(total: 2400, preferred: 740, preferredReader: 1060)
         check(roomy?.reader == 1060 && (roomy?.gap ?? 0) > 400, "a wide monitor leaves a gap between chat and the page")

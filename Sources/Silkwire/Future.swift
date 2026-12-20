@@ -22,11 +22,9 @@ enum FutureMarkdown {
     static let northStarsHeading = "## North Stars"
     /// Offered as a starting point when the page has no North Stars yet. Never written without Jason saving it.
     static let suggestedNorthStars = """
-    - Public, open-source beta: come out of stealth.
-    - The Mac is Home; iOS is the remote that opens to a lobby of rooms and agents.
-    - Every model, every agent, every provider, stated honestly.
-    - Voice is part of the longer-term direction.
-    - MoM: Mixture of Models.
+    - What should this project achieve?
+    - Who is it for?
+    - What will success look like?
     """
 
     /// A card heading such as `## 3. [ ] Title`.
@@ -296,5 +294,66 @@ private struct LegacyFuturePlan: Decodable { var version: Int; var projects: [St
             guard list.indices.contains(j) else { return }
             list.swapAt(i, j)
         }
+    }
+}
+
+/// One UPDATE_FUTURE proposal checked against a Project's Future page, without saving: the page
+/// it targets, the body it would save and the revision it was written against. nil when invalid.
+/// The same check serves the automatic write and the user's Save of a held one.
+struct FutureProposalPlan {
+    static let invalid = "Future was not changed: invalid or unavailable page update."
+    static let conflict = "Future was not changed: another edit arrived first. Reload its revision before retrying."
+    struct Proposal: Decodable { var pageID: UUID; var baseRevision: Int; var items: [FutureItem]; var northStars: String? }
+    /// The teammate's proposal as written, whether or not it can be applied now (for review).
+    static func decode(_ json: String) -> Proposal? { try? JSONDecoder().decode(Proposal.self, from: Data(json.utf8)) }
+    let page: LibraryPage
+    let body: String
+    let baseRevision: Int
+    /// The page as it is now, and the cards and North Stars the proposal would leave.
+    let existing: FuturePage
+    let proposal: Proposal
+    /// What the change does, in a few words, for the compact line under a held reply. The full
+    /// review (HeldMemoryReview) shows everything Save would write.
+    let summary: String
+    init?(_ json: String, project: Project?) {
+        guard let proposal = Self.decode(json), proposal.items.count <= 500,
+              let page = (project?.library ?? []).first(where: { $0.id == proposal.pageID && $0.title == FutureStore.pageTitle && $0.section == LibrarySection.shared.rawValue }),
+              let existing = try? FutureMarkdown.decodePage(page.body) else { return nil }
+        // Text above the cards (heading, North Stars, notes) is preserved exactly unless
+        // the proposal deliberately replaces the North Stars section.
+        guard let preamble = try? proposal.northStars.map({ try FutureMarkdown.replacingNorthStars(in: existing.preamble, with: $0) }) ?? existing.preamble,
+              let body = try? FutureMarkdown.encode(FuturePage(preamble: preamble, items: proposal.items)), body.utf8.count <= 100_000 else { return nil }
+        self.page = page; self.body = body; baseRevision = proposal.baseRevision
+        self.existing = existing; self.proposal = proposal
+        summary = Self.summary(existing: existing, proposal: proposal)
+    }
+    /// "adds “X” · changes “Y” (details, marked done) · removes “Z” · reorders the cards · sets
+    /// North Stars to: …". Every kind of change is named, so a details-only edit never reads as
+    /// nothing; the words themselves are in the full review.
+    static func summary(existing: FuturePage, proposal: Proposal) -> String {
+        let before = Dictionary(existing.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let after = Set(proposal.items.map(\.id))
+        var parts: [String] = []
+        let added = proposal.items.filter { before[$0.id] == nil }.map { "“\($0.title)”" }
+        let changed = proposal.items.compactMap { item -> String? in
+            guard let old = before[item.id], old != item else { return nil }
+            var what: [String] = []
+            if old.title != item.title { what.append("title, was “\(old.title)”") }
+            if old.details != item.details { what.append("details") }
+            if old.completed != item.completed { what.append(item.completed ? "marked done" : "reopened") }
+            return "“\(item.title)” (" + what.joined(separator: ", ") + ")"
+        }
+        let removed = existing.items.filter { !after.contains($0.id) }.map { "“\($0.title)”" }
+        if !added.isEmpty { parts.append("adds " + added.joined(separator: ", ")) }
+        if !changed.isEmpty { parts.append("changes " + changed.joined(separator: ", ")) }
+        if !removed.isEmpty { parts.append("removes " + removed.joined(separator: ", ")) }
+        let kept = proposal.items.map(\.id).filter { before[$0] != nil }
+        if kept != existing.items.map(\.id).filter({ after.contains($0) }) { parts.append("reorders the cards") }
+        if let stars = proposal.northStars {
+            let current = FutureMarkdown.northStars(in: existing.preamble) ?? ""
+            parts.append(stars.trimmingCharacters(in: .whitespacesAndNewlines) == current ? "North Stars unchanged" : "sets North Stars to: " + stars)
+        }
+        if parts.isEmpty { parts.append("no change to the cards") }
+        return parts.joined(separator: " · ")
     }
 }

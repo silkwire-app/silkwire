@@ -11,23 +11,54 @@ struct AskFirstRule: Codable, Identifiable, Equatable {
     var builtIn: Bool { AskFirstPolicy.builtInIDs.contains(id) }
 }
 
-/// Saved with workspace preferences. Staging turns computer control on for every
-/// teammate by default; other builds never offer it.
+/// Saved in the library's Computer Control folder (settings.json). Other builds never offer it.
+///
+/// Two shapes (Beta safe defaults, Nov 28):
+/// - A fresh library (`freshInstall`) starts with everything off: no teammate may control the
+///   Mac (including one added later: `agentDefault` is false), GitHub is off, and there is no
+///   server until the person sets one up. Turning any of them on is a deliberate step.
+/// - A library saved before this change keeps exactly what it had. Its file has no
+///   `agentDefault` or `serverSetUp`, which therefore decode to the old behavior (on).
+///   `init()` is that old shape too: a library with a Computer Control folder but no saved
+///   file has always meant "everything on".
+/// - Round 3: a saved file must carry a real teammate switch map (`enabledAgents`, possibly empty).
+///   A missing, null or malformed map makes the whole file unreadable (everything off in
+///   `ComputerControlCenter.open`); it never falls back to the old grants.
 struct ComputerAccessSettings: Codable, Equatable {
     var enabledAgents: [String: Bool] = ["eve": true, "claude": true, "codex": true]
     var rules: [AskFirstRule] = AskFirstPolicy.defaultRules
     var idleSeconds: Double = 20
-    /// Deleting inside these folders needs no approval (plus each Project's granted folders).
+    /// Deleting inside these folders skips the deletion rule. Existing Project exemptions also apply.
     var projectFolders: [String] = ["~/Projects"]
     /// Connections Jason has switched off (e.g. "github", "server"); their network commands are refused.
     var disabledConnections: [String] = []
-    func enabled(_ agent: String) -> Bool { enabledAgents[agent] ?? true }
-    func connected(_ id: String) -> Bool { !disabledConnections.contains(id) }
-    enum CodingKeys: String, CodingKey { case enabledAgents, rules, idleSeconds, projectFolders, disabledConnections }
+    /// A teammate with no saved switch. Libraries from before Beta safe defaults decode as true;
+    /// `ComputerControlCenter.open` saves false, writing each unlisted current teammate out as off
+    /// (round 3: an omitted entry is never a grant), so every library opens with this false.
+    var agentDefault = true
+    /// Whether this library has a server connection at all (Settings shows its row only then).
+    /// Earlier libraries always had the row; a fresh one has none until the person adds it.
+    var serverSetUp = true
+    func enabled(_ agent: String) -> Bool { enabledAgents[agent] ?? agentDefault }
+    func connected(_ id: String) -> Bool { !disabledConnections.contains(id) && (id != AskFirstPolicy.server || serverSetUp) }
+    /// A fresh library: every teammate off, GitHub off, no server, no folder where deleting skips asking.
+    static var freshInstall: ComputerAccessSettings {
+        var value = ComputerAccessSettings()
+        value.enabledAgents = [:]
+        value.agentDefault = false
+        value.projectFolders = []
+        value.disabledConnections = [AskFirstPolicy.github, AskFirstPolicy.server]
+        value.serverSetUp = false
+        return value
+    }
+    enum CodingKeys: String, CodingKey { case enabledAgents, rules, idleSeconds, projectFolders, disabledConnections, agentDefault, serverSetUp }
     init() {}
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        enabledAgents = try c.decodeIfPresent([String: Bool].self, forKey: .enabledAgents) ?? enabledAgents
+        agentDefault = try c.decodeIfPresent(Bool.self, forKey: .agentDefault) ?? true
+        serverSetUp = try c.decodeIfPresent(Bool.self, forKey: .serverSetUp) ?? true
+        // Required (round 3): a missing or null map throws rather than falling back to the old grants.
+        enabledAgents = try c.decode([String: Bool].self, forKey: .enabledAgents)
         // Keep Jason's edits; restore any built-in rule a newer build added.
         var saved = try c.decodeIfPresent([AskFirstRule].self, forKey: .rules) ?? AskFirstPolicy.defaultRules
         for rule in AskFirstPolicy.defaultRules where !saved.contains(where: { $0.id == rule.id }) { saved.insert(rule, at: min(saved.count, AskFirstPolicy.defaultRules.firstIndex(of: rule) ?? 0)) }
@@ -45,13 +76,24 @@ struct ComputerActionContext {
     var appName: String?
     var bundleID: String?
     var windowTitle: String?
+    /// Where the observed app's bundle lives on disk, when Silkwire could read it.
+    var bundlePath: String? = nil
     /// Absolute folders where deleting is ordinary project work.
     var projectFolders: [String] = []
     var home = FileManager.default.homeDirectoryForCurrentUser.path
     /// write: whether the destination already exists (replacing it counts as deleting).
     var destinationExists = false
+    /// readDatabase: the real file after links are resolved, when there is one.
+    var resolvedPath: String? = nil
     /// Where a shell command without cwd runs.
     var defaultDirectory: String?
+}
+
+/// One rule on the list that applies to a request, with everything the check found for it.
+struct AskFirstMatch: Equatable {
+    var ruleID: String
+    var title: String
+    var reasons: [String]
 }
 
 enum AskFirstDecision: Equatable {
@@ -68,7 +110,7 @@ enum AskFirstPolicy {
     static let builtInIDs: Set<String> = [credentials, stableSilkwire, messages, purchases, deleting, githubProtected, serverOps]
     static let defaultRules = [
         AskFirstRule(id: credentials, title: "Keychain or password-manager access"),
-        AskFirstRule(id: stableSilkwire, title: "Anything touching the stable Silkwire app or its library"),
+        AskFirstRule(id: stableSilkwire, title: "Anything touching \(selfName) or its library"),
         AskFirstRule(id: messages, title: "Sending email or messages"),
         AskFirstRule(id: purchases, title: "Purchases"),
         AskFirstRule(id: deleting, title: "Deleting files outside project folders"),
@@ -80,38 +122,59 @@ enum AskFirstPolicy {
     /// A reason to refuse outright because Jason disconnected the connection this command needs.
     static func blockedConnection(_ context: ComputerActionContext, settings: ComputerAccessSettings, hasServerKey: Bool = true) -> (id: String, reason: String)? {
         guard context.request.action == .shell, let command = context.request.command else { return nil }
-        if !settings.connected(github), usesGitHubNetwork(command) { return (github, "Jason disconnected GitHub for agents in Settings → Agents → Connections. Local Git still works; reconnect it there to push, pull or use gh.") }
+        if !settings.connected(github), usesGitHubNetwork(command) { return (github, "GitHub is off for agents in Settings → Permissions → Connections. Local Git still works; only \(UserIdentity.prompt) can turn it on there to push, pull or use gh.") }
         if usesServer(command) {
-            if !settings.connected(server) { return (server, "Jason disconnected the server for agents in Settings → Agents → Connections. Reconnect it there to use ssh, scp or rsync.") }
+            if !settings.serverSetUp { return (server, "No server is set up for agents in Settings → Permissions → Connections, so ssh, scp and rsync are refused. Only \(UserIdentity.prompt) can add one there.") }
+            if !settings.connected(server) { return (server, "The server is off for agents in Settings → Permissions → Connections. Only \(UserIdentity.prompt) can turn it on there to use ssh, scp or rsync.") }
             // Agents use only the dedicated key, never Jason's personal key, so no key = no server access.
-            if !hasServerKey { return (server, "There is no dedicated agent server key yet, and agents never use Jason's personal SSH key. Ask Jason to create one in Settings → Agents → Connections and add it to the server.") }
+            if !hasServerKey { return (server, "There is no dedicated agent server key yet, and agents never use \(UserIdentity.possessive()) personal SSH key. Ask \(UserIdentity.prompt) to create one in Settings → Permissions → Connections and add it to the server.") }
         }
         return nil
     }
+    /// Whether it asks at all, and the first rule that says so.
     static func evaluate(_ context: ComputerActionContext, settings: ComputerAccessSettings) -> AskFirstDecision {
+        guard let first = matches(context, settings: settings).first else { return .proceed }
+        return .ask(ruleID: first.ruleID, title: first.title, reason: first.reasons.joined(separator: " "))
+    }
+    /// Every rule that applies, not just the first: a yes to one must never stand for another that
+    /// nobody mentioned, and a harmless part never cancels a protected one.
+    static func matches(_ context: ComputerActionContext, settings: ComputerAccessSettings) -> [AskFirstMatch] {
         let request = context.request
-        guard request.action != .task, request.action != .wait else { return .proceed }
-        for rule in settings.rules where rule.enabled {
-            if let reason = match(rule, context) { return .ask(ruleID: rule.id, title: rule.title, reason: reason) }
+        guard request.action != .task, request.action != .wait else { return [] }
+        return settings.rules.filter { $0.enabled && !(request.action.selfContained && $0.builtIn) }.compactMap { rule in
+            var seen = Set<String>()
+            let reasons = match(rule, context).filter { seen.insert($0).inserted }
+            return reasons.isEmpty ? nil : AskFirstMatch(ruleID: rule.id, title: rule.title, reasons: reasons)
         }
-        return .proceed
     }
 
-    private static func match(_ rule: AskFirstRule, _ context: ComputerActionContext) -> String? {
+    /// The shell words one of Silkwire's own actions stands in for, so a rule the person added about
+    /// them (for example "sqlite3") still asks.
+    private static func standsInFor(_ request: ComputerRequest) -> [String] {
+        switch request.action {
+        case .readDatabase: return ["readdatabase sqlite3 -readonly " + (request.path ?? "").lowercased(), (request.query ?? "").lowercased()]
+        case .checkApp: return ["checkapp codesign plistbuddy silkwire " + (request.app ?? "")] + (InstalledAppCheck.places()[request.app ?? ""] ?? []).map { $0.path.lowercased() }
+        case .scratch: return [request.scratchState == "clear" ? "scratch clear rm -rf " : "scratch new mktemp -d mkdir "]
+        default: return []
+        }
+    }
+
+    private static func match(_ rule: AskFirstRule, _ context: ComputerActionContext) -> [String] {
         switch rule.id {
-        case credentials: return credentialAccess(context)
+        case credentials: return credentialAccess(context).map { [$0] } ?? []
         case stableSilkwire: return stableAppAccess(context)
-        case messages: return sendingMessage(context)
-        case purchases: return purchase(context)
+        case messages: return sendingMessage(context).map { [$0] } ?? []
+        case purchases: return purchase(context).map { [$0] } ?? []
         case deleting: return deletion(context)
         case githubProtected: return gitHubProtected(context)
         case serverOps: return serverOperations(context)
         default:
-            let haystack = [context.request.command, context.request.app, context.appName, context.bundleID, context.windowTitle, context.request.path, context.request.url, context.request.text, context.request.cwd].compactMap { $0?.lowercased() }
+            let haystack = [context.request.command, context.request.app, context.appName, context.bundleID, context.windowTitle, context.request.path, context.request.url, context.request.text, context.request.cwd].compactMap { $0?.lowercased() } + standsInFor(context.request)
+                + (context.resolvedPath.map { [$0.lowercased()] } ?? [])
             for phrase in rule.phrases.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }) where !phrase.isEmpty {
-                if haystack.contains(where: { $0.contains(phrase) }) { return "Matches “\(phrase)” on your ask-first list." }
+                if haystack.contains(where: { $0.contains(phrase) }) { return ["Matches “\(phrase)” on your ask-first list."] }
             }
-            return nil
+            return []
         }
     }
 
@@ -170,36 +233,51 @@ enum AskFirstPolicy {
         return nil
     }
 
-    /// The stable app's bundle IDs share this prefix; Staging and Verification do not count.
+    /// The stable app's own bundle IDs (Dev, Preview, recovery: Scripts/build.swift, install.swift,
+    /// promote-working.swift). Staging, Verification and private test copies such as
+    /// app.silkwire.remote-test have other IDs and do not count, whatever they are called.
+    /// How the protected app is named in questions. Inside Beta a person never had "the stable
+    /// Silkwire app"; the app they protect is Silkwire itself.
+    static var selfName: String { AppEdition.isBeta ? "Silkwire itself" : "the stable Silkwire app" }
     static func isStableSilkwire(bundleID: String?) -> Bool {
-        guard let id = bundleID?.lowercased(), id.hasPrefix("app.silkwire.") else { return false }
-        if id.hasPrefix("app.silkwire.agent-test.") { return false }
-        return !["app.silkwire.staging", "app.silkwire.verification"].contains(id)
+        guard let id = bundleID?.lowercased() else { return false }
+        // Silkwire Beta (app.silkwire.mac) is protected the same way: teammates in Staging ask first.
+        return id == "app.silkwire.native" || id.hasPrefix("app.silkwire.native.") || id == "app.silkwire.mac" || id.hasPrefix("app.silkwire.mac.")
     }
+    /// An app bundle installed where the stable app lives (~/Applications/Silkwire Dev.app …), never Staging.
+    static func isStableInstall(_ bundlePath: String) -> Bool { bundlePath.range(of: stableLocation, options: .regularExpression) != nil }
+    static func isStableName(_ name: String) -> Bool { name == "Silkwire" || name == "Silkwire Beta" || stableNames.contains(name) || stableNames.contains { name.hasPrefix($0 + " ") } }
     static let stableNames = ["Silkwire Dev", "Silkwire Native", "Silkwire Preview", "Silkwire Updated Preview", "Silkwire Working Recovery"]
     /// Installed stable apps, their backups and libraries; never Staging, source folders or build output.
-    static let stableLocation = #"(Applications/Silkwire(?! Staging)[^/"'\n]*|Application Support/Silkwire (Native|Runtime|Dev|Preview|Working)|Silkwire\.command|app\.silkwire\.native)"#
+    static let stableLocation = #"(Applications/Silkwire(?! Staging)[^/"'\n]*|Application Support/Silkwire (Native|Runtime|Dev|Preview|Working)|Silkwire\.command|app\.silkwire\.native|app\.silkwire\.mac)"#
     /// Quitting, killing or launching the stable app (every build's process is named Silkwire).
     static let stableProcess = #"(\b(killall|pkill)\b[^;&|\n]*silkwire|\b(quit|tell)\s+app(lication)?\s+"Silkwire(?! Staging)|\bopen\b[^;&|\n]*-a\s+"?Silkwire(?! Staging))"#
-    private static func stableAppAccess(_ context: ComputerActionContext) -> String? {
-        if isStableSilkwire(bundleID: context.bundleID) || isStableSilkwire(bundleID: context.request.app) { return "Targets the stable Silkwire app." }
+    private static func stableAppAccess(_ context: ComputerActionContext) -> [String] {
+        // The app the action lands in is identified by its bundle ID and where it is installed.
+        if isStableSilkwire(bundleID: context.bundleID) || isStableSilkwire(bundleID: context.request.app) { return ["Targets \(selfName)."] }
+        if let bundle = context.bundlePath, isStableInstall(bundle) { return ["Targets \(selfName)."] }
         // App names are case-sensitive product names; "Silkwire Staging" and the source folder never match.
-        let names = [context.request.app, context.appName].compactMap { $0 }
-        if names.contains(where: { name in name == "Silkwire" || stableNames.contains(name) || stableNames.contains { name.hasPrefix($0 + " ") } }) { return "Targets the stable Silkwire app." }
-        if paths(context).contains(where: { $0.range(of: stableLocation, options: .regularExpression) != nil }) { return "Touches the stable Silkwire app, its library or its backups." }
-        guard let raw = context.request.command else { return nil }
+        // A name the agent asked for always counts (`open -a Silkwire` launches whatever answers to it).
+        // A name Silkwire only observed counts when nothing else identifies the app, so a private
+        // test copy called "Silkwire …" is judged by its bundle ID and location, not its name.
+        var names = [context.request.app].compactMap { $0 }
+        if context.bundleID == nil, context.bundlePath == nil, let observed = context.appName { names.append(observed) }
+        if names.contains(where: isStableName) { return ["Targets \(selfName)."] }
+        var found: [String] = []
+        if paths(context).contains(where: { $0.range(of: stableLocation, options: .regularExpression) != nil }) { found.append("Touches \(selfName), its library or its backups.") }
+        guard let raw = context.request.command else { return found }
         // Shell commands often escape spaces ("Silkwire\\ Dev.app"); compare the unescaped text.
         let command = raw.replacingOccurrences(of: "\\ ", with: " ")
-        if command.range(of: stableLocation, options: .regularExpression) != nil { return "Touches the stable Silkwire app, its library or its backups." }
-        if command.range(of: stableProcess, options: [.regularExpression, .caseInsensitive]) != nil { return "Quits, kills or opens the stable Silkwire app." }
+        if command.range(of: stableLocation, options: .regularExpression) != nil { found.append("Touches \(selfName), its library or its backups.") }
+        if command.range(of: stableProcess, options: [.regularExpression, .caseInsensitive]) != nil { found.append("Quits, kills or opens \(selfName).") }
         // Running (not reading) the scripts that replace the working app.
         for words in commands(command) {
             let names = words.map(executableName)
             guard let first = names.first, first == "swift" || first.hasSuffix(".swift") else { continue }
-            if names.contains("promote-working.swift") { return "Promotes a build into the stable Silkwire app." }
-            if names.contains("install.swift"), !words.contains("--staging") { return "Installs over the stable Silkwire app." }
+            if names.contains("promote-working.swift") { found.append("Promotes a build into \(selfName).") }
+            if names.contains("install.swift"), !words.contains("--staging") { found.append("Installs over \(selfName).") }
         }
-        return nil
+        return found
     }
 
     static let messagingApps = ["mail", "messages", "slack", "discord", "whatsapp", "telegram", "signal", "microsoft outlook", "outlook", "spark", "spark desktop", "airmail", "microsoft teams", "superhuman", "mimestream", "facetime", "com.apple.mail", "com.apple.mobilesms", "com.tinyspeck.slackmacgap", "com.hnc.discord", "net.whatsapp.whatsapp", "ru.keepcoder.telegram", "org.whispersystems.signal-desktop", "com.microsoft.outlook", "com.readdle.smartemail-mac", "com.readdle.spark", "it.bloop.airmail2", "com.microsoft.teams2", "com.superhuman.electron", "com.mimestream.mimestream", "com.apple.facetime"]
@@ -273,35 +351,37 @@ enum AskFirstPolicy {
         guard let sub = rest.first else { return nil }
         return (sub, Array(rest.dropFirst()))
     }
-    private static func gitHubProtected(_ context: ComputerActionContext) -> String? {
-        guard context.request.action == .shell, let command = context.request.command else { return nil }
+    private static func gitHubProtected(_ context: ComputerActionContext) -> [String] {
+        guard context.request.action == .shell, let command = context.request.command else { return [] }
+        var found: [String] = []
         for words in allCommands(command) {
             guard let exe = words.first.map(executableName) else { continue }
             if exe == "gh" {
                 let args = words.dropFirst().filter { !$0.hasPrefix("-") }
-                if args.first == "pr", args.contains("merge") { return "Merges a pull request (usually into main)." }
-                if args.first == "repo", args.contains("delete") { return "Deletes a GitHub repository." }
-                if args.first == "release", args.contains("delete") { return "Deletes a GitHub release." }
+                if args.first == "pr", args.contains("merge") { found.append("Merges a pull request (usually into main).") }
+                if args.first == "repo", args.contains("delete") { found.append("Deletes a GitHub repository.") }
+                if args.first == "release", args.contains("delete") { found.append("Deletes a GitHub release.") }
             }
             guard exe == "git", let (sub, args) = gitSubcommand(words[...]) else { continue }
             if sub == "push" {
-                if args.contains(where: { ["--force", "-f", "--force-with-lease", "--force-if-includes"].contains($0) || $0.hasPrefix("--force-with-lease=") }) { return "Force-pushes, which can overwrite shared history." }
-                if args.contains(where: { !$0.hasPrefix("-") && $0.hasPrefix("+") }) { return "Force-pushes with a +refspec, which can overwrite a shared branch." }
-                if args.contains("--delete") || args.contains("-d") || args.contains(where: { $0.hasPrefix(":") && $0.count > 1 }) { return "Deletes a remote branch." }
+                if args.contains(where: { ["--force", "-f", "--force-with-lease", "--force-if-includes"].contains($0) || $0.hasPrefix("--force-with-lease=") }) { found.append("Force-pushes, which can overwrite shared history.") }
+                if args.contains(where: { !$0.hasPrefix("-") && $0.hasPrefix("+") }) { found.append("Force-pushes with a +refspec, which can overwrite a shared branch.") }
+                if args.contains("--delete") || args.contains("-d") || args.contains(where: { $0.hasPrefix(":") && $0.count > 1 }) { found.append("Deletes a remote branch.") }
                 let refs = args.filter { !$0.hasPrefix("-") }.dropFirst()  // drop the remote
-                if refs.contains(where: { ref in let dest = ref.split(separator: ":").last.map(String.init) ?? ref; return protectedBranches.contains(dest) }) { return "Pushes directly to main/master." }
+                if refs.contains(where: { ref in let dest = ref.split(separator: ":").last.map(String.init) ?? ref; return protectedBranches.contains(dest) }) { found.append("Pushes directly to main/master.") }
             }
-            if sub == "branch", args.contains(where: { ["-D", "-d", "--delete"].contains($0) }) { return "Deletes a Git branch." }
+            if sub == "branch", args.contains(where: { ["-D", "-d", "--delete"].contains($0) }) { found.append("Deletes a Git branch.") }
         }
-        return nil
+        return found
     }
 
     // MARK: Server operations (deploy, restart, config, database)
 
     static let dbClients: Set<String> = ["mysql", "mariadb", "psql", "mongo", "mongosh", "redis-cli", "sqlite3", "mysqldump", "mariadb-dump", "pg_dump", "pg_dumpall", "pg_restore", "mongodump", "mongorestore", "influx"]
     static let deployRunners: Set<String> = ["npm", "yarn", "pnpm", "make", "cap", "bundle", "fab", "ansible-playbook"]
-    private static func serverOperations(_ context: ComputerActionContext) -> String? {
-        guard context.request.action == .shell, let command = context.request.command else { return nil }
+    private static func serverOperations(_ context: ComputerActionContext) -> [String] {
+        guard context.request.action == .shell, let command = context.request.command else { return [] }
+        var found: [String] = []
         for words in allCommands(command) {
             guard let exe = words.first.map(executableName) else { continue }
             let rest = Array(words.dropFirst())
@@ -309,27 +389,27 @@ enum AskFirstPolicy {
             let first = positional.first ?? ""
             func anyPositional(_ actions: Set<String>) -> String? { positional.first { actions.contains($0) } }
             switch exe {
-            case "systemctl": if let act = anyPositional(["restart", "stop", "start", "reload", "enable", "disable", "mask", "unmask", "reload-or-restart"]) { return "Restarts or changes a service (systemctl \(act))." }
-            case "service": if positional.contains(where: { ["restart", "stop", "start", "reload", "force-reload"].contains($0) }), positional.count >= 2 { return "Restarts a service (service)." }
-            case "supervisorctl", "rcctl": if let act = anyPositional(["restart", "stop", "start", "reload"]) { return "Restarts a service (\(exe) \(act))." }
-            case "pm2": if let act = anyPositional(["restart", "reload", "stop", "delete", "deploy", "start", "kill"]) { return "Restarts or deploys a service (pm2 \(act))." }
-            case "docker", "podman": if let act = anyPositional(["restart", "stop", "start", "rm", "kill", "compose", "up", "down"]) { return "Restarts or removes a container (\(exe) \(act))." }
-            case "docker-compose": if let act = anyPositional(["up", "down", "restart", "stop", "start", "rm"]) { return "Changes running containers (docker-compose \(act))." }
-            case "nginx": if rest.contains("-s") || rest.contains(where: { $0.hasPrefix("-s") }) { return "Reloads or stops nginx." }
-            case "apachectl", "apache2ctl", "httpd": if ["restart", "graceful", "stop", "start", "graceful-stop"].contains(first) { return "Restarts the web server (\(exe) \(first))." }
-            case "launchctl": if ["load", "unload", "kickstart", "bootout", "bootstrap"].contains(first) { return "Loads or restarts a service (launchctl \(first))." }
-            case _ where dbClients.contains(exe): return "Runs a database client (\(exe)); it can read or change data."
-            case _ where deployRunners.contains(exe): if positional.contains(where: { $0 == "deploy" || $0.hasPrefix("deploy:") || $0.hasPrefix("deploy-") }) { return "Runs a deploy (\(exe) \(first))." }
+            case "systemctl": if let act = anyPositional(["restart", "stop", "start", "reload", "enable", "disable", "mask", "unmask", "reload-or-restart"]) { found.append("Restarts or changes a service (systemctl \(act)).") }
+            case "service": if positional.contains(where: { ["restart", "stop", "start", "reload", "force-reload"].contains($0) }), positional.count >= 2 { found.append("Restarts a service (service).") }
+            case "supervisorctl", "rcctl": if let act = anyPositional(["restart", "stop", "start", "reload"]) { found.append("Restarts a service (\(exe) \(act)).") }
+            case "pm2": if let act = anyPositional(["restart", "reload", "stop", "delete", "deploy", "start", "kill"]) { found.append("Restarts or deploys a service (pm2 \(act)).") }
+            case "docker", "podman": if let act = anyPositional(["restart", "stop", "start", "rm", "kill", "compose", "up", "down"]) { found.append("Restarts or removes a container (\(exe) \(act)).") }
+            case "docker-compose": if let act = anyPositional(["up", "down", "restart", "stop", "start", "rm"]) { found.append("Changes running containers (docker-compose \(act)).") }
+            case "nginx": if rest.contains("-s") || rest.contains(where: { $0.hasPrefix("-s") }) { found.append("Reloads or stops nginx.") }
+            case "apachectl", "apache2ctl", "httpd": if ["restart", "graceful", "stop", "start", "graceful-stop"].contains(first) { found.append("Restarts the web server (\(exe) \(first)).") }
+            case "launchctl": if ["load", "unload", "kickstart", "bootout", "bootstrap"].contains(first) { found.append("Loads or restarts a service (launchctl \(first)).") }
+            case _ where dbClients.contains(exe): found.append("Runs a database client (\(exe)); it can read or change data.")
+            case _ where deployRunners.contains(exe): if positional.contains(where: { $0 == "deploy" || $0.hasPrefix("deploy:") || $0.hasPrefix("deploy-") }) { found.append("Runs a deploy (\(exe) \(first)).") }
             default: break
             }
-            if exe == "deploy" || exe.hasSuffix("-deploy") || exe.hasSuffix("/deploy.sh") { return "Runs a deploy script." }
+            if exe == "deploy" || exe.hasSuffix("-deploy") || exe.hasSuffix("/deploy.sh") { found.append("Runs a deploy script.") }
             // Editing or overwriting server config under /etc.
-            if ["tee", "dd"].contains(exe), positional.contains(where: { $0.hasPrefix("/etc/") }) { return "Writes to server configuration under /etc." }
-            if exe == "sed", rest.contains(where: { $0 == "-i" || $0.hasPrefix("-i") }), positional.contains(where: { $0.hasPrefix("/etc/") }) { return "Edits server configuration under /etc in place." }
-            if ["cp", "mv", "install"].contains(exe), positional.last?.hasPrefix("/etc/") == true { return "Overwrites server configuration under /etc." }
-            if ["vi", "vim", "nano", "emacs"].contains(exe), positional.contains(where: { $0.hasPrefix("/etc/") }) { return "Opens server configuration under /etc for editing." }
+            if ["tee", "dd"].contains(exe), positional.contains(where: { $0.hasPrefix("/etc/") }) { found.append("Writes to server configuration under /etc.") }
+            if exe == "sed", rest.contains(where: { $0 == "-i" || $0.hasPrefix("-i") }), positional.contains(where: { $0.hasPrefix("/etc/") }) { found.append("Edits server configuration under /etc in place.") }
+            if ["cp", "mv", "install"].contains(exe), positional.last?.hasPrefix("/etc/") == true { found.append("Overwrites server configuration under /etc.") }
+            if ["vi", "vim", "nano", "emacs"].contains(exe), positional.contains(where: { $0.hasPrefix("/etc/") }) { found.append("Opens server configuration under /etc for editing.") }
         }
-        return nil
+        return found
     }
 
     // MARK: Connections Jason can disconnect
@@ -356,17 +436,18 @@ enum AskFirstPolicy {
     // MARK: Deleting outside project folders
 
     static let deleteVerbs: Set<String> = ["rm", "rmdir", "unlink", "trash", "srm", "shred"]
-    private static func deletion(_ context: ComputerActionContext) -> String? {
+    private static func deletion(_ context: ComputerActionContext) -> [String] {
         let request = context.request
+        var found: [String] = []
         if request.action == .key, apps(context).contains(where: { ["finder", "com.apple.finder"].contains($0) }),
-           request.keys.contains(where: { $0.keyCode == 51 && $0.modifiers.contains(.command) }) { return "Moves Finder items to the Trash or empties it." }
+           request.keys.contains(where: { $0.keyCode == 51 && $0.modifiers.contains(.command) }) { return ["Moves Finder items to the Trash or empties it."] }
         if request.action == .write, context.destinationExists, let path = request.path, !inside(ComputerRequest.expand(path, home: context.home), context) {
-            return "Replaces an existing file outside your project folders."
+            return ["Replaces an existing file outside your project folders."]
         }
-        guard request.action == .shell, let command = request.command else { return nil }
-        if matches(command, #"rsync\s[^;&|]*--delete"#) { return "rsync --delete can remove files; it always asks first." }
-        if matches(command, #"diskutil\s+(erase|zero|secureErase|reformat|partitionDisk)|newfs_|\bdd\s+[^;&|]*of=/dev/"#) { return "Erases a disk or volume." }
-        // Relative paths resolve where the command will actually run (the shell lane's default is ~/Projects).
+        guard request.action == .shell, let command = request.command else { return [] }
+        if matches(command, #"rsync\s[^;&|]*--delete"#) { found.append("rsync --delete can remove files; it always asks first.") }
+        if matches(command, #"diskutil\s+(erase|zero|secureErase|reformat|partitionDisk)|newfs_|\bdd\s+[^;&|]*of=/dev/"#) { found.append("Erases a disk or volume.") }
+        // Relative paths resolve where the command will actually run.
         var cwd: String? = ComputerRequest.expand(request.cwd ?? context.defaultDirectory ?? context.home, home: context.home)
         func unresolvable(_ word: String) -> Bool { word.contains("$") || word.contains("`") || (word.hasPrefix("~") && !word.hasPrefix("~/") && word != "~") }
         for words in commands(command) {
@@ -389,19 +470,19 @@ enum AskFirstPolicy {
                 targets = [words.firstIndex(of: "-C").flatMap { words.indices.contains($0 + 1) ? words[$0 + 1] : nil } ?? "."]
             }
             else if first == "mv", let destination = words.last, destination.contains(".Trash") { targets = words.dropFirst().dropLast().filter { !$0.hasPrefix("-") } }
-            else if first == "xargs", let verb = words.dropFirst().first(where: { !$0.hasPrefix("-") }).map(executableName), deleteVerbs.contains(verb) { return "Deletes files chosen at run time; Silkwire cannot tell where they are." }
+            else if first == "xargs", let verb = words.dropFirst().first(where: { !$0.hasPrefix("-") }).map(executableName), deleteVerbs.contains(verb) { found.append("Deletes files chosen at run time; Silkwire cannot tell where they are."); continue }
             else { continue }
             if targets.isEmpty { continue }
             for target in targets {
                 // Variables, substitutions and home shortcuts other than ~/ cannot be resolved safely.
-                if unresolvable(target) { return "Deletes a path Silkwire cannot resolve before running (\(limitedUTF16(target, to: 80)))." }
+                if unresolvable(target) { found.append("Deletes a path Silkwire cannot resolve before running (\(limitedUTF16(target, to: 80)))."); continue }
                 let expanded = ComputerRequest.expand(target, home: context.home)
-                guard expanded.hasPrefix("/") || cwd != nil else { return "Deletes \(limitedUTF16(target, to: 120)) after changing to a folder Silkwire cannot resolve." }
+                guard expanded.hasPrefix("/") || cwd != nil else { found.append("Deletes \(limitedUTF16(target, to: 120)) after changing to a folder Silkwire cannot resolve."); continue }
                 let absolute = expanded.hasPrefix("/") ? expanded : ((cwd ?? "/") as NSString).appendingPathComponent(expanded)
-                if !inside(absolute, context) { return "Deletes \(limitedUTF16(target, to: 120)) outside your project folders." }
+                if !inside(absolute, context) { found.append("Deletes \(limitedUTF16(expanded.hasPrefix("/") ? target : absolute, to: 240)) outside your project folders.") }
             }
         }
-        return nil
+        return found
     }
     /// True when the normalized path is strictly inside one of the project folders.
     static func inside(_ path: String, _ context: ComputerActionContext) -> Bool {

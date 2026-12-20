@@ -7,6 +7,7 @@ struct HostNativeBuildPlan {
     let build: String
     let test: String
     let edit: Bool
+    var command = ""
 }
 
 /// Production execution adapter: starts the real isolated Builder engine beneath
@@ -37,18 +38,32 @@ struct HostNativeBuildPlan {
             authorizeSource: { [plan, coordinator] source in
                 guard context.mayPerformOperation() else { throw CancellationError() }
                 let fresh = try await plan(context)
-                guard try await coordinator.storage.sameExecutionRoot(fresh.source, source), fresh.build == approved.build, fresh.test == approved.test, fresh.edit == approved.edit else { throw HostExecutionCoordinator.Failure.permissionChanged }
+                guard try await coordinator.storage.sameExecutionRoot(fresh.source, source), fresh.build == approved.build, fresh.test == approved.test, fresh.edit == approved.edit, fresh.command == approved.command else { throw HostExecutionCoordinator.Failure.permissionChanged }
                 guard context.mayPerformOperation() else { throw CancellationError() }
                 return .init(executionRoot: source, conflictRoot: source)
             }, verifyPhysicalExit: verifyExit, jobID: id, expectedSourceRevision: context.item.scope.sourceRevision)
         engines[id] = engine
-        await engine.start(source: approved.source, task: context.item.title, build: approved.build, test: approved.test, edit: approved.edit)
+        await engine.start(source: approved.source, task: context.item.title, build: approved.build, test: approved.test, edit: approved.edit, command: approved.command)
         guard let receipt = receipts[id], receipt["physicalExitUnconfirmed"] as? Bool != true else { throw HostExecutionCoordinator.Failure.physicalExitUnconfirmed }
         guard context.mayPerformOperation() else { throw CancellationError() }
         guard receipt["status"] as? String == "review" else {
             throw BackgroundWorkReportedFailure(note: Self.failureNote(receipt))
         }
-        return .completed(checkpoint: "Native Builder receipt " + (receipt["id"] as? String ?? ""), summary: receipt["message"] as? String ?? "Private build finished; review its durable receipt.")
+        let checkpoint = "Native Builder receipt " + (receipt["id"] as? String ?? "")
+        var summary = receipt["message"] as? String ?? "Workspace command completed."
+        // The exact app for this job's commit, named before any command output.
+        if let worktree = receipt["worktreePath"] as? String, let app = Self.builtApp(in: URL(fileURLWithPath: worktree), revision: context.item.scope.sourceRevision) {
+            summary += "\n" + BackgroundJobText.appLead + app.path + " · revision " + context.item.scope.sourceRevision
+        }
+        for step in receipt["steps"] as? [[String: Any]] ?? [] {
+            let name = (step["kind"] as? String ?? "command").capitalized
+            summary += "\n\n\(name) exit \(step["exitCode"] ?? "unrecorded")."
+            if let output = step["output"] as? String, !output.isEmpty {
+                summary += "\n" + limitedUTF16(NativeBuilder.scrub(output), to: 550)
+                if output.utf16.count > 550 || step["outputTruncated"] as? Bool == true { summary += "\n(Output shortened. Full evidence is in the Builder receipt.)" }
+            }
+        }
+        return .completed(checkpoint: checkpoint, summary: summary)
     }
     /// The first meaningful line of a failed Builder receipt, in plain words. Tool noise
     /// (xcodebuild/DVT chatter) is skipped so the real reason is what people see.
@@ -60,8 +75,45 @@ struct HostNativeBuildPlan {
         let lines = message.split(whereSeparator: { $0.isNewline }).map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { line in !line.isEmpty && !noise.contains { line.contains($0) } }
         let reason = lines.prefix(2).joined(separator: " ")
-        let lead = status == "failed" ? "Didn't finish" : "Stopped (\(status))"
+        // The step that ended it, from the Builder's own evidence rather than its message.
+        if let step = (receipt["steps"] as? [[String: Any]] ?? []).last(where: { !["passed", "noMatches"].contains($0["status"] as? String ?? "") }),
+           let command = step["command"] as? String, let result = step["status"] as? String, result != "stopped" {
+            let name = (step["check"] as? String ?? step["kind"] as? String ?? "command").capitalized
+            let place = "the \(name) step (`\(limitedUTF16(NativeBuilder.scrub(command), to: 160))`)", exit = step["exitCode"] as? Int
+            let output = (step["output"] as? String ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+                .last { line in !line.isEmpty && !noise.contains { line.contains($0) } }
+            let last = output.map { " Last output: " + limitedUTF16(HostLane.redact($0), to: 200) } ?? ""
+            let diagnostics = (step["output"] as? String ?? "").split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { line in !line.isEmpty && !noise.contains { line.contains($0) } }
+                .suffix(6).joined(separator: "\n")
+            if step["timedOut"] as? Bool == true {
+                return limitedUTF16(BackgroundJobText.timedOutLead + "\((step["timeoutSeconds"] as? Int ?? 900) / 60) minutes in \(place)." + last, to: 600)
+            }
+            if status == "failed" {
+                let ending = result == "unconfirmed" ? "’s result couldn't be confirmed" + (exit.map { " (exit \($0))" } ?? "") : exit.map { " ended with exit \($0)" } ?? " didn't complete"
+                let evidence = diagnostics.isEmpty ? "" : "\n" + String(HostLane.redact(diagnostics).suffix(350))
+                return limitedUTF16(BackgroundJobText.failedLead + ": \(place)\(ending)." + evidence, to: 600)
+            }
+        }
+        let lead = status == "failed" ? BackgroundJobText.failedLead : "Stopped (\(status))"
         return limitedUTF16(reason.isEmpty ? lead + "; no reason was recorded." : lead + ": " + reason, to: 600)
+    }
+    /// The app this run left in its own private copy, only if the app itself says it was built from
+    /// exactly this commit with nothing modified. Anything else is not handed over as ready.
+    static func builtApp(in worktree: URL, revision: String) -> URL? {
+        let files = FileManager.default, output = worktree.appendingPathComponent("output")
+        for kind in ["staging", "release", "preview"] {
+            let folder = output.appendingPathComponent(kind)
+            for name in ((try? files.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() where name.hasSuffix(".app") && !name.hasPrefix("previous-") {
+                let app = folder.appendingPathComponent(name)
+                guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+                      let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                      info["SilkwireGitRevision"] as? String == revision, info["SilkwireSourceStatus"] as? String == "clean" else { continue }
+                return app
+            }
+        }
+        return nil
     }
     func cancel(_ id: UUID) { engines[id]?.stop() }
     func join(_ context: BackgroundWorkContext) async -> HostPhysicalExit {

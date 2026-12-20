@@ -63,7 +63,7 @@ import Darwin
         let first = BackgroundJobCard(id: UUID(), agent: "codex", title: "Fixture review", originRequestID: "fixture-1", work: "{}", workspaceID: UUID(), phase: .queued)
         let second = BackgroundJobCard(id: UUID(), agent: "eve", title: "Fixture checks", originRequestID: "fixture-2", work: "{}", workspaceID: UUID(), phase: .queued)
         check(!first.isLive, "a queued card is not live")
-        check(BackgroundJobWords.status(first) == "Waiting to start", "sidebar labels a queued job as waiting")
+        check(BackgroundJobWords.status(first) == "Waiting for build", "sidebar labels a queued job as waiting")
         check(BackgroundJobWords.summary([first], at: now).lowercased().contains("waiting"), "single queued-job header explicitly says waiting")
         check(!BackgroundJobWords.summary([first, second], at: now).lowercased().contains("running"), "two queued jobs are not described as running")
         var running = second
@@ -88,10 +88,14 @@ import Darwin
         check(!commonPaths.contains(unrelated.path), "unvalidated commondir cannot add an unrelated read root")
 
         let note = HostNativeBuilderJobs.failureNote(["status": "failed", "message": "fixture preparation failed"])
-        check(BackgroundJobText.isReportedFailure(note), "reported failure is eligible for a room announcement")
-        check(!BackgroundJobText.isReportedFailure("Stopped by the host."), "user stop remains distinct from a reported failure")
-        check(!BackgroundJobText.isReportedFailure("Step outcome needs host review; nothing was automatically replayed."), "uncertain exit is not relabeled a confirmed build failure")
-        check(BackgroundJobText.ended(first, note: note).contains("fixture preparation failed"), "announcement preserves the failure reason")
+        var ended = first; ended.phase = .needsReview; ended.note = note
+        check(ended.outcome == .failed, "a reported failure is a failure")
+        ended.stopRequested = true
+        check(ended.outcome == .stopped, "user stop remains distinct from a reported failure")
+        ended.stopRequested = false; ended.note = "Step outcome needs host review; nothing was automatically replayed."
+        check(ended.outcome == .unknown && BackgroundJobText.ended(ended).lowercased().contains("unknown"), "uncertain exit is announced as unknown, never as a confirmed build failure")
+        ended.note = note
+        check(BackgroundJobText.ended(ended).contains("fixture preparation failed"), "announcement preserves the failure reason")
 
         print("\(checks - failures)/\(checks) independent checks passed")
         if failures > 0 { exit(1) }

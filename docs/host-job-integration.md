@@ -91,7 +91,9 @@ is **unconfirmed**, and its first real execution conservatively retains ownershi
 pending independent review. Do not replace this with a verifier that merely returns
 success. The recovery lane can use exact-record
 `HostExecutionCoordinator.reconcileAfterPhysicalExit(_:evidence:)`; that operation
-never resumes/replays a logical pending step or supplies a result.
+never resumes/replays a logical pending step or supplies a result. The one exception is
+the room asking `resumeInterrupted` for a job that closing Silkwire cut off: it needs the
+same exit proof first, works once per job, and keeps the job ID.
 
 Same-process sequential nested Builders inherit admission. Delegated helper commands
 remain under the parent's host broker and slot. A sandboxed helper that constructs a

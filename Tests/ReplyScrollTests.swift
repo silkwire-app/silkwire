@@ -59,28 +59,30 @@ import Foundation
         check(app.contains("Start new replies at my message"), "the setting appears in conversation options")
         // Send flow (Nov 2): composer empties first, prompt arrives pre-collapsed.
         let storeSource = (try? String(contentsOfFile: "Sources/Silkwire/ConversationStore.swift", encoding: .utf8)) ?? ""
-        // Talk any time: the attachments it took are kept on its own outgoing record (restored if unsent).
-        check(storeSource.contains("if fromDraft { conversation.draft = \"\"; conversation.draftAttachments = [] }") && storeSource.contains("attachments: fromDraft ? conversation.draftAttachments : []"), "Send empties the composer before anything else happens")
+        // Talk any time: the text, attachments and question it took are kept on its own outgoing
+        // record (restored if unsent). Then, in the same main-actor step, the composer empties and
+        // lets go of the question it was answering (Nov 5: an answer belongs to its question from
+        // the moment it is sent). The save and dispatch only start after that, in the Task.
+        let dispatchBody = storeSource.components(separatedBy: "private func dispatchMessage(").dropFirst().first ?? ""
+        let keepsDraft = dispatchBody.range(of: "addOutgoing(request, Outgoing(askID: askID, draft: fromDraft ? conversation.draft : nil, attachments: fromDraft ? conversation.draftAttachments : []")
+        let emptiesComposer = dispatchBody.range(of: "if fromDraft { conversation.draft = \"\"; conversation.draftAttachments = []; draftAskID = nil }")
+        let saveBegins = dispatchBody.range(of: "Task { [weak self] in")
+        check(keepsDraft != nil && emptiesComposer != nil && saveBegins != nil && keepsDraft!.upperBound <= emptiesComposer!.lowerBound && emptiesComposer!.upperBound <= saveBegins!.lowerBound, "Send empties the composer before anything else happens")
         // Talk any time: each unsent message restores its own draft (save failure, rejection, room loss).
         check(storeSource.components(separatedBy: "restoreUnsentDraft(request)").count >= 4, "a prompt that can't be saved or is rejected returns to the composer")
-        check(app.contains("message.author == \"Jason\", [\"sending\", \"sent\"].contains(message.state), !expanded { jasonLine }"), "your prompt appears already collapsed")
+        check(app.contains("message.author == ReplyScroll.userAuthor, [\"sending\", \"sent\"].contains(message.state), !expanded { jasonLine }"), "your prompt appears already collapsed")
         check(!app.contains("noteReveals") && !app.contains("stopAtPromptIfFull"), "no old reveal or stopper machinery competes with the glide")
         check(app.contains("if store.preferences.autoScrollReplies && messageSearch.isEmpty { followBottom(proxy) }"), "Send takes you to the live end")
-        check(app.contains(".onChange(of: replyRevision) { _, _ in noteSpeakers(); glideToLatest(proxy) }") && app.contains("guard following, !followGlide"), "auto-scroll follows new words as a gentle glide, and only while following")
-        check(TranscriptFlow.glideDuration >= 0.5 && TranscriptFlow.glideInterval >= 300, "the glide is slow enough not to fly")
+        check(app.contains(".onChange(of: replyRevision) { _, _ in glideToLatest(proxy) }") && app.contains("guard following, !followGlide"), "auto-scroll follows new words as a gentle glide, and only while following")
+        check(app.contains("pin.disablesAnimations = true") && !app.contains("Task.sleep(for: .milliseconds(TranscriptFlow.glideInterval))"), "following pins to the newest line without a timer or easing, so text never forms below the edge")
         check(app.contains("background(SilkwireTheme.canvas, in: Capsule())"), "Last read and Latest buttons are solid, not see-through")
         check(app.contains("Last read ↑") && app.contains("Latest ↓"), "Last read and Latest buttons are there")
         check(TranscriptFlow.isAtEnd(contentEnd: 602, viewport: 600), "scrolled to the end: following resumes")
-        let a = UUID(), b = UUID(), c = UUID()
-        let f1 = TranscriptFlow.floorHolders([a, b, c], typing: [a, b, c])
-        check(f1.shown == [a] && f1.waiting == [b, c], "only the first to start speaking types; the rest wait their turn")
-        let f2 = TranscriptFlow.floorHolders([a, b, c], typing: [b, c])
-        check(f2.shown == [a, b] && f2.waiting == [c], "when the first finishes, the next one takes the floor")
-        let f3 = TranscriptFlow.floorHolders([a, b, c], typing: [a])
-        check(f3.shown == [a] && f3.waiting == [b, c], "a finished reply still waits for the speaker before it")
-        let j = UUID()
-        check(TranscriptFlow.speakingOrder([j, c, a, b], id: { $0 }, seq: [a: 1, b: 2, c: 3]) == [j, a, b, c], "replies show in speaking order; your message keeps its place")
-        check(app.contains("TranscriptFlow.floorHolders(") && app.contains("noteSpeakers()"), "the transcript gives one teammate the floor at a time")
+        // Every reply shows from its first words, whoever else is writing (Beta 16): nothing between
+        // the saved messages and the page holds one back or puts it somewhere else.
+        check(!app.contains("floorHolders") && !app.contains("speakingOrder") && !app.contains("noteSpeakers"), "no reply waits for another teammate to finish")
+        let words = ["Eve", "Codex"].map { Message(author: $0, text: "Here is", state: "streaming", requestId: $0) }
+        check(words.allSatisfy { !TranscriptFlow.isHeld($0.author, state: $0.state, agentNames: ["Eve", "Codex"], text: $0.text) }, "two replies being written at once both show")
         check(!TranscriptFlow.isAtEnd(contentEnd: 640, viewport: 600), "a little above the end stays paused")
         print("PASS: \(count) reply scroll checks")
     }

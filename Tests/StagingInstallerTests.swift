@@ -11,7 +11,7 @@ import Foundation
             passed += 1; print("PASS " + name)
         }
         let files = FileManager.default
-        let fixture = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-install-" + UUID().uuidString)
+        let fixture = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("silkwire-install-" + UUID().uuidString)
         let applications = fixture.appendingPathComponent("Applications")
         let realApplications = files.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
         let delivered = StagingInstaller()
@@ -99,7 +99,7 @@ import Foundation
         try files.createDirectory(at: workspace, withIntermediateDirectories: true)
         try Data("print(1)\n".utf8).write(to: workspace.appendingPathComponent("main.swift"))
         try Data("output/\n".utf8).write(to: workspace.appendingPathComponent(".gitignore"))
-        for args in [["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "commit", "-q", "-m", "fixture"]] {
+        for args in [["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "-m", "fixture"]] {
             guard try shell("/usr/bin/git", args, at: workspace) == 0 else { throw nativeFailure("git fixture failed") }
         }
         try files.createDirectory(at: workspace.appendingPathComponent("output"), withIntermediateDirectories: true)

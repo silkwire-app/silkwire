@@ -7,10 +7,12 @@ struct AllowancePresentation {
     let percent: Double?
     let stale: Bool
     init(window: UsageWindow?, checkedAt: Date?, now: Date) {
-        stale = checkedAt.map { now.timeIntervalSince($0) > FuelGauge.staleAfter || $0 > now.addingTimeInterval(60) } ?? true
+        let resetPassed = window?.resetsAt.map { $0.isFinite && $0 <= now.timeIntervalSince1970 } ?? false
+        stale = resetPassed || (checkedAt.map { now.timeIntervalSince($0) > FuelGauge.staleAfter || $0 > now.addingTimeInterval(60) } ?? true)
+        // A window whose reset has passed keeps its number and is marked stale.
+        // It is not shown as a current allowance, and it is not dropped.
         percent = window.flatMap { value in
-            guard value.remainingPercent.isFinite, (0...100).contains(value.remainingPercent),
-                  value.resetsAt.map({ $0.isFinite && $0 > now.timeIntervalSince1970 }) ?? true else { return nil }
+            guard value.remainingPercent.isFinite, (0...100).contains(value.remainingPercent) else { return nil }
             return value.remainingPercent
         }
     }
@@ -22,13 +24,9 @@ struct AllowancePresentation {
     var label: String { percent.map { "\(Int($0))% left" + (stale ? " · stale" : "") } ?? "Not available" }
 }
 
-// The sidebar "fuel gauge": one compact line per connection, showing the usage window
-// that will run out first, plus when the readings were last checked. Every window and
-// reset time stays available in Connections for anyone who wants the full detail.
+// Shared meter rules: which windows are readable, the connection checks' idle refresh and the
+// "Checked …" wording. The sidebar's Usage corner itself is by provider (UsageProviders.swift).
 enum FuelGauge {
-    /// What the sidebar shows: each provider's lowest remaining percentage, or every meter.
-    /// A meter pinned with "Show in sidebar" replaces its provider's automatic choice.
-    enum Mode: String { case auto, all }
     /// A reading greys out after an hour. Allowances rarely move fast enough to need more,
     /// and a calm gauge is easier to trust than one that keeps flagging itself.
     static let staleAfter: TimeInterval = 60 * 60
@@ -40,36 +38,19 @@ enum FuelGauge {
         guard !loading, !busy, let checkedAt else { return false }
         return now.timeIntervalSince(checkedAt) >= autoRefreshAfter
     }
-    static let modeKey = "silkwire.fuelGauge.mode"
-    static let pinsKey = "silkwire.fuelGauge.pins"
     static func validWindows(_ windows: [UsageWindow], now: Date) -> [UsageWindow] {
         windows.filter { window in
             window.remainingPercent.isFinite && (0...100).contains(window.remainingPercent)
                 && (window.resetsAt.map { $0.isFinite && $0 > now.timeIntervalSince1970 } ?? true)
         }
     }
-    /// The window with the lowest remaining percentage among the provider's valid readings.
+    /// A percentage Silkwire can draw, including one whose reset time has already passed.
+    static func displayable(_ windows: [UsageWindow]) -> [UsageWindow] {
+        windows.filter { $0.remainingPercent.isFinite && (0...100).contains($0.remainingPercent) }
+    }
+    /// The window with the lowest remaining percentage among readings that are still current.
     static func mostConstrained(_ windows: [UsageWindow], now: Date) -> UsageWindow? {
         validWindows(windows, now: now).min { $0.remainingPercent < $1.remainingPercent }
-    }
-    static func sidebarWindows(_ windows: [UsageWindow], mode: Mode, pinned: String?, now: Date) -> [UsageWindow] {
-        let valid = validWindows(windows, now: now)
-        if mode == .all { return valid.sorted { $0.remainingPercent < $1.remainingPercent } }
-        if let pinned, let chosen = valid.first(where: { $0.label == pinned }) { return [chosen] }
-        return mostConstrained(windows, now: now).map { [$0] } ?? []
-    }
-    /// Pins are saved as one "agent=window label" line per provider.
-    static func decodePins(_ text: String) -> [String: String] {
-        var pins: [String: String] = [:]
-        for line in text.split(separator: "\n") {
-            guard let equals = line.firstIndex(of: "=") else { continue }
-            let agent = String(line[..<equals]), label = String(line[line.index(after: equals)...])
-            if !agent.isEmpty, !label.isEmpty { pins[agent] = label }
-        }
-        return pins
-    }
-    static func encodePins(_ pins: [String: String]) -> String {
-        pins.keys.sorted().compactMap { agent in pins[agent].map { "\(agent)=\($0)" } }.joined(separator: "\n")
     }
     static func checkedLabel(_ checkedAt: Date?, now: Date) -> String {
         guard let checkedAt else { return "Not checked yet" }

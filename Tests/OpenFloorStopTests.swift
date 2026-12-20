@@ -24,7 +24,7 @@ import Foundation
             guard let self else { return }
             switch current {
             case "web" where !followUp:
-                self.eventHandler?(.delta("<<INSPECT_WEB {\"url\":\"https://staging.silkwire.app/\",\"steps\":[{\"wait\":5000}]}>>"))
+                self.eventHandler?(.delta("<<INSPECT_WEB {\"url\":\"https://fixture-1.example.invalid/\",\"steps\":[{\"wait\":5000}]}>>"))
                 self.eventHandler?(.finished(status: "completed", message: nil))
             case "stream":
                 self.eventHandler?(.delta("Still thinking"))
@@ -64,7 +64,7 @@ import Foundation
         let modes = ["eve": "web", "codex": "stream", "claude": "silent"]
         let room = NativeRoom(emit: { events.append($0) }, factory: { agent, _ in
             let transport = StopFloorTransport(agent, mode: modes[agent] ?? "reply"); transports[agent] = transport; return transport
-        })
+        }, webPolicy: .init(hosts: ["fixture-1.example.invalid"]))
         defer { room.close() }
         await room.dispatch(["action": "connect", "conversationID": UUID().uuidString.lowercased(), "participants": ["eve", "claude", "codex"], "projectFolders": [[String: String]]()])
         try await wait { transports.count == 3 && events.filter { $0["type"] as? String == "connection" && $0["state"] as? String == "connected" }.count >= 3 }

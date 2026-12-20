@@ -3,6 +3,12 @@ import Foundation
 /// Opt-in synthetic provider check. Never supplies owner conversation text or prints account diagnostics.
 @main struct NativeProviderLiveTests {
     @MainActor static func main() async throws {
+        // Live providers are opt-in. Keep this the first statement: without
+        // SILKWIRE_LIVE_PROVIDER_TESTS=1 the suite exits 77 (skipped) before any provider exists.
+        guard ProcessInfo.processInfo.environment["SILKWIRE_LIVE_PROVIDER_TESTS"] == "1" else {
+            print("SKIPPED: NativeProviderLiveTests, live providers not enabled. Set SILKWIRE_LIVE_PROVIDER_TESTS=1 to run it against the provider tools signed in on this Mac.")
+            exit(77)
+        }
         setbuf(stdout, nil)
         let providers: [(String, NativeAgentTransport)] = [("codex", NativeCodexTransport()), ("claude", NativeClaudeTransport())]
         for (name, provider) in providers {

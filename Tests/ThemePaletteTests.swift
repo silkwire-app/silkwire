@@ -17,9 +17,10 @@ import SwiftUI
         check(abs(ThemeRGB.contrast(white, white) - 1) < 0.0001, "same color is 1:1")
 
         let paper = ThemePalette.parchment
-        let names = ["Jason", "Eve", "Claude", "Codex", "Grok"]
+        let names = ["Jason", "Eve", "OpenClaw", "Claude", "Codex", "Grok"]
         check(paper.isLight, "Parchment is a light theme")
-        check(Set(paper.identities.keys) == Set(names), "Parchment tunes every teammate color")
+        // First-day tidy: colors are keyed by seat ID; the old names still resolve to them.
+        check(Set(paper.identities.keys) == ["user", "eve", "claude", "codex", "grok"], "Parchment tunes every teammate color")
         for background in [("parchment", paper.surface), ("card", paper.card), ("your message", paper.jasonBubble)] {
             check(ThemeRGB.contrast(paper.ink, background.1) >= 7, "ink is very readable on \(background.0)")
             check(ThemeRGB.contrast(paper.secondaryInk, background.1) >= 4.5, "secondary text is readable on \(background.0)")
@@ -72,18 +73,20 @@ import SwiftUI
         check(ThemeRGB.contrast(night.stagingTint, night.sidebar) >= 4.5, "Staging orange stays readable in Midnight")
         check(paper.bodyInk == paper.ink, "Parchment body text is unchanged")
         check(!night.isLight, "Midnight stays dark")
-        check(night.accent == ThemeRGB(red: 0.70, green: 0.57, blue: 0.99), "Midnight accent is the classic purple")
+        // Midnight blue (Nov 29): the classic purple (0.70, 0.57, 0.99 = #b391fc), lifted 4% toward white so focus rings keep their contrast on the lighter panels.
+        check(night.accent == ThemeRGB(hex: 0xb696fc), "Midnight accent is the classic purple, lifted 4% (#b696fc)")
         check(night.surface.relativeLuminance < 0.01 && night.surface.blue > night.surface.green, "Midnight surface stays deep ink-charcoal")
-        // Midnight style guide (Jason, Nov 2, from Claude.app's mockup): exact values.
-        check(night.sidebar == ThemeRGB(hex: 0x0d0d10) && night.window == ThemeRGB(hex: 0x0d0d10), "style guide: Midnight frame and sidebar are #0d0d10")
-        check(night.surface == ThemeRGB(hex: 0x151519) && night.card == ThemeRGB(hex: 0x151519), "style guide: Midnight chat and panels are #151519")
-        check(night.agentBubble == ThemeRGB(hex: 0x1c1c21) && night.jasonBubble == ThemeRGB(hex: 0x1c1c21), "style guide: Midnight bubbles are #1c1c21")
-        check(night.border == ThemeRGB(hex: 0x29292f) && night.selectedRow == ThemeRGB(hex: 0x212127), "style guide: Midnight borders #29292f, selected row #212127")
+        // Midnight blue (Jason, Nov 29, sampled from Claude.app's reference screenshots): exact values.
+        // (Replaces the Nov 2 style guide's #0d0d10 / #151519 / #1c1c21 / #29292f / #212127.)
+        check(night.sidebar == ThemeRGB(hex: 0x131119) && night.window == ThemeRGB(hex: 0x121019), "Midnight blue: sidebar #131119, frame and title bar #121019")
+        check(night.surface == ThemeRGB(hex: 0x0f0e15) && night.card == ThemeRGB(hex: 0x191722), "Midnight blue: base behind the columns #0f0e15, columns and panels #191722")
+        check(night.agentBubble == ThemeRGB(hex: 0x211e2c) && night.jasonBubble == ThemeRGB(hex: 0x211e2c), "Midnight blue: message cards #211e2c")
+        check(night.border == ThemeRGB(hex: 0x2c2938) && night.selectedRow == ThemeRGB(hex: 0x241d39), "Midnight blue: borders #2c2938, selected row #241d39")
         check(night.chipFill("Eve") == ThemeRGB(hex: 0x292541) && night.chipFill("Claude") == ThemeRGB(hex: 0x362b21) && night.chipFill("Codex") == ThemeRGB(hex: 0x203330) && night.chipFill("Grok") == ThemeRGB(hex: 0x1f2942), "style guide: Midnight chip backgrounds")
         check(paper.chipFill("Eve") == nil, "Parchment chips keep their tint")
         for name in ["Eve", "Claude", "Codex", "Grok"] { check(ThemeRGB.contrast(night.identity(name), night.chipFill(name)!) >= 4.5, "\(name)'s initial is readable on its Midnight chip") }
-        check(night.window.relativeLuminance < night.surface.relativeLuminance, "Midnight window sits just behind the page")
-        check(night.reading == night.surface, "style guide: Alexandria reads on the same #151519 as chat in Midnight")
+        check(night.surface.relativeLuminance < night.window.relativeLuminance && night.window.relativeLuminance < night.card.relativeLuminance, "Midnight blue: the base sits below the frame, the columns above both (as in the references)")
+        check(night.reading == ThemeRGB(hex: 0x141219) && night.reading.relativeLuminance < night.card.relativeLuminance && night.reading.relativeLuminance < night.agentBubble.relativeLuminance, "Midnight blue: Alexandria reads on #141219, darker than the panels around it")
         // Trace's 802c249 review: green pill text must clear 4.5:1 on its 14% tint over cards and the page.
         func tinted(_ c: ThemeRGB, over bg: ThemeRGB) -> ThemeRGB { ThemeRGB(red: c.red * 0.14 + bg.red * 0.86, green: c.green * 0.14 + bg.green * 0.86, blue: c.blue * 0.14 + bg.blue * 0.86) }
         for (name, bg) in [("card", paper.agentBubble), ("page", paper.canvas), ("your card", paper.jasonBubble)] {
@@ -94,7 +97,7 @@ import SwiftUI
             check(ThemeRGB.contrast(night.success, tinted(night.success, over: bg)) >= 4.5, "Midnight success pill is readable")
             check(ThemeRGB.contrast(night.attention, tinted(night.attention, over: bg)) >= 4.5, "Midnight attention pill is readable")
         }
-        check(TranscriptCardActions.visible(hovering: false, keyboardFocused: true), "keyboard focus reveals Copy / Send to Builder")
+        check(TranscriptCardActions.visible(hovering: false, keyboardFocused: true), "keyboard focus reveals Copy / Share")
         check(TranscriptCardActions.visible(hovering: true, keyboardFocused: false), "pointer hover reveals them")
         check(!TranscriptCardActions.visible(hovering: false, keyboardFocused: false), "otherwise they stay quiet")
         check(paper.reading == paper.paperWhite, "Parchment reading page keeps its bright sheet")
@@ -102,7 +105,7 @@ import SwiftUI
         check(night.ink == white && night.lineOpacity == 0.075 && night.washStrength == 1, "Midnight tints are the classic white tints")
         check(night.well == black && night.wellStrength == 1, "Midnight composer and code shading keep their exact black tints")
         check(night.shade(0.73) == ThemeRGB(red: 0.73, green: 0.73, blue: 0.73) && night.shade(0.66) == ThemeRGB(red: 0.66, green: 0.66, blue: 0.66), "Midnight wordmark and spider greys are the classic solid greys")
-        check(night.sidebarFloor == night.sidebar && night.sidebar.relativeLuminance < night.surface.relativeLuminance, "style guide: the Midnight sidebar is one flat near-black, darker than chat")
+        check(night.sidebarFloor == night.sidebar && night.sidebar.relativeLuminance < night.card.relativeLuminance, "Midnight blue: the sidebar is one flat near-black, darker than the room columns")
         check(ThemeRGB.contrast(paper.shade(0.73), paper.surface) >= 4.5, "Parchment wordmark stays readable at its lightest point")
         check(night.jasonBubble.relativeLuminance > night.surface.relativeLuminance, "your Midnight messages sit on a lighter violet-charcoal bubble")
         check(night.identity("Claude") == ThemeRGB(hex: 0xe4a97a) && night.identity("Eve") == ThemeRGB(hex: 0xb5a8f9) && night.identity("Grok") == ThemeRGB(hex: 0x93aef9), "style guide: Midnight teammate letters")
@@ -111,14 +114,49 @@ import SwiftUI
             check(ThemeRGB.contrast(night.identity(name), night.surface) >= 4.5, "\(name) is readable in Midnight")
         }
 
-        check(ThemeChoice.decode(nil) == .midnight, "no saved choice keeps Midnight")
+        let phosphor = ThemePalette.phosphor
+        check(ThemeChoice.decode("phosphor") == .phosphor, "a saved Phosphor choice is restored")
+        check(ThemeChoice.phosphor.appearanceName == .darkAqua && !phosphor.isLight, "Phosphor uses dark native controls")
+        for dark in [true, false] {
+            check(ThemeChoice.phosphor.palette(systemIsDark: dark) == phosphor, "Phosphor ignores the Mac setting")
+        }
+        check(phosphor.dark.terminalPrompt == "Shall we play a game?" && night.dark.terminalPrompt == nil && paper.dark.terminalPrompt == nil, "only Phosphor has the greeting")
+        check(phosphor.accent.green > phosphor.accent.red && phosphor.accent.green > phosphor.accent.blue, "the Phosphor accent is green")
+        check(phosphor.dark.field.relativeLuminance < phosphor.surface.relativeLuminance && phosphor.surface.relativeLuminance < phosphor.card.relativeLuminance && phosphor.card.relativeLuminance < phosphor.agentBubble.relativeLuminance, "field < canvas < column < card")
+        check(phosphor.dark.controlCard == ThemeRGB(hex: 0x123423), "Phosphor keeps the brighter green on controls")
+        for bubble in [phosphor.agentBubble, phosphor.jasonBubble] {
+            check(bubble.relativeLuminance > phosphor.card.relativeLuminance && bubble.relativeLuminance < phosphor.dark.controlCard.relativeLuminance, "Phosphor bubbles sit between the room and control fills")
+            check(ThemeRGB.contrast(phosphor.bodyInk, bubble) >= 12, "Phosphor message text has at least 12:1 contrast")
+        }
+        for bg in [phosphor.sidebar, phosphor.surface, phosphor.reading, phosphor.card, phosphor.agentBubble, phosphor.jasonBubble, phosphor.selectedRow, phosphor.dark.hover] {
+            check(ThemeRGB.contrast(phosphor.bodyInk, bg) >= 7, "Phosphor reading text has at least 7:1 contrast")
+            let labels = [phosphor.secondaryInk, phosphor.accent, phosphor.dark.link, phosphor.dark.ink2, phosphor.dark.sectionTitle]
+            check((labels + Array(phosphor.identities.values)).allSatisfy { ThemeRGB.contrast($0, bg) >= 4.5 }, "Phosphor labels and names have normal-text contrast")
+        }
+        check(ThemeRGB.contrast(phosphor.dark.sendInk, phosphor.sendFill) >= 7, "Send remains legible on bright green")
+        check(ThemeRGB.contrast(white, phosphor.dark.primaryFill) >= 4.5, "primary control text is readable")
+        check(ThemeRGB.contrast(phosphor.dark.selectedEdge, phosphor.sidebar) >= 3, "the selected room is easy to find")
+        check(ThemeRGB.contrast(phosphor.stagingTint, phosphor.window) >= 4.5, "the Staging marker stays legible")
+        for name in ["Eve", "Claude", "Codex", "Grok"] {
+            check(ThemeRGB.contrast(phosphor.identity(name), phosphor.chipFill(name)!) >= 4.5, "\(name) is readable on its Phosphor chip")
+        }
+
+        check(ThemeChoice.decode(nil) == .system, "no saved choice follows the Mac")
+        check(ThemeChoice.decode("") == .system, "an empty stored choice follows the Mac")
         check(ThemeChoice.decode("nonsense") == .midnight, "an unknown saved choice keeps Midnight")
+        check(ThemeChoice.decode("midnight") == .midnight, "a saved Midnight choice is restored")
         check(ThemeChoice.decode("parchment") == .parchment, "a saved Parchment choice is restored")
-        check(ThemeChoice.allCases.map(\.title) == ["Midnight", "Parchment", "Match System"], "choices read plainly in order")
-        check(ThemeChoice.system.palette(systemIsDark: true) == .midnight, "Match System in dark mode is Midnight")
-        check(ThemeChoice.system.palette(systemIsDark: false) == .parchment, "Match System in light mode is Parchment")
+        check(ThemeChoice.decode("system") == .system, "a saved Match my Mac choice is restored")
+        check(ThemeChoice.allCases.map(\.title) == ["Midnight", "Parchment", "Phosphor", "Match my Mac"], "choices read plainly in order")
+        check(ThemeChoice.system.palette(systemIsDark: true) == .midnight, "Match my Mac in dark mode is Midnight")
+        check(ThemeChoice.system.palette(systemIsDark: false) == .parchment, "Match my Mac in light mode is Parchment")
         check(ThemeChoice.parchment.palette(systemIsDark: true) == .parchment, "choosing Parchment ignores the system")
-        check(ThemeChoice.system.appearanceName == nil, "Match System lets macOS decide")
+        check(ThemeChoice.midnight.palette(systemIsDark: false) == .midnight, "choosing Midnight ignores the system")
+        check(ThemeChoice.system.appearanceName == nil, "Match my Mac does not name a fixed appearance")
+        check(ThemeChoice.system.resolvedName(macIsDark: false) == .aqua, "Match my Mac on a light Mac uses Parchment's appearance")
+        check(ThemeChoice.system.resolvedName(macIsDark: true) == .darkAqua, "Match my Mac on a dark Mac uses Midnight's appearance")
+        check(ThemeChoice.midnight.resolvedName(macIsDark: false) == .darkAqua, "a saved Midnight stays dark on a light Mac")
+        check(ThemeChoice.parchment.resolvedName(macIsDark: true) == .aqua, "a saved Parchment stays light on a dark Mac")
         check(ThemeChoice.parchment.appearanceName == .aqua, "Parchment uses the light appearance")
         check(ThemeChoice.midnight.appearanceName == .darkAqua, "Midnight uses the dark appearance")
 

@@ -39,6 +39,32 @@ import Foundation
         check(TranscriptWindow.grown(limit: 50, oldCount: 10, newCount: 2000, following: false) == 50, "switching to a long conversation does not balloon the window")
         check(TranscriptWindow.grown(limit: 50, oldCount: 200, newCount: 199, following: false) == 50, "deleted messages never grow the window")
 
+        // Regression from the Nov 16 scroll review. All rows belong to ONE room;
+        // this is not a conversation switch or history replacement. Production is
+        // unchanged: these assertions intentionally expose the >5 arrival gap.
+        // This tests row availability, not SwiftUI drawing or pixel-position repair.
+        let readingItems = Array(0..<200), readingLimit = 50, readingID = 152
+        let readingRows = TranscriptWindow.visible(readingItems, limit: readingLimit)
+        check(readingRows.contains(readingID), "paused-reading fixture starts with its reading row drawn")
+        for arrivals in [5, 6] {
+            let after = Array(0..<(readingItems.count + arrivals))
+            let pausedLimit = TranscriptWindow.grown(limit: readingLimit, oldCount: readingItems.count, newCount: after.count, following: false)
+            let pausedRows = TranscriptWindow.visible(after, limit: pausedLimit)
+            print("OBSERVATION same-room arrivals=\(arrivals) paused limit=\(pausedLimit) first=\(pausedRows.first ?? -1) readingID=\(readingID)")
+            check(pausedRows.contains(readingID), "\(arrivals) same-room arrivals retain the paused reading row")
+            check(pausedRows.first == readingRows.first, "\(arrivals) same-room arrivals retain the earlier drawn window boundary")
+            let followingLimit = TranscriptWindow.grown(limit: readingLimit, oldCount: readingItems.count, newCount: after.count, following: true)
+            check(followingLimit == readingLimit && TranscriptWindow.visible(after, limit: followingLimit).last == after.last,
+                  "\(arrivals) arrivals while following keep a bounded window reaching newest")
+        }
+        var individuallyGrown = readingLimit
+        for count in 201...206 {
+            individuallyGrown = TranscriptWindow.grown(limit: individuallyGrown, oldCount: count - 1, newCount: count, following: false)
+        }
+        let oneBatchLimit = TranscriptWindow.grown(limit: readingLimit, oldCount: 200, newCount: 206, following: false)
+        check(Array(TranscriptWindow.visible(Array(0..<206), limit: oneBatchLimit)) == Array(TranscriptWindow.visible(Array(0..<206), limit: individuallyGrown)),
+              "six same-room arrivals preserve the same reading window whether delivered together or individually")
+
         print("\(checks - failures) of \(checks) checks passed")
         if failures > 0 { exit(1) }
     }

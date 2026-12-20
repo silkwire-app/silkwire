@@ -5,6 +5,11 @@ import Foundation
 struct ComputerRequest: Equatable {
     enum Action: String, CaseIterable {
         case screenshot, click, doubleClick, rightClick, drag, scroll, type, key, open, focus, tree, wait, shell, read, write, task
+        /// Three narrow actions Silkwire carries out itself (Dec 11). They can't do anything but what
+        /// they say, so the built-in ask-first list has nothing to ask about; a rule the person added
+        /// still applies.
+        case readDatabase, checkApp, scratch
+        var selfContained: Bool { [.readDatabase, .checkApp, .scratch].contains(self) }
         /// Actions that move the pointer or send keys need the wheel (idle/takeover rules).
         var drives: Bool { [.click, .doubleClick, .rightClick, .drag, .scroll, .type, .key].contains(self) }
         /// Screen and app observation/activation share the wheel too: they change focus or
@@ -35,7 +40,11 @@ struct ComputerRequest: Equatable {
     var taskState: String?
     var title: String?
     var note: String?
+    var question: String?
     var reason: String?
+    var query: String?
+    /// scratch: new or clear.
+    var scratchState: String?
 
     static let marker = "<<COMPUTER "
     static let correction = "No computer action ran. Return exactly ONE <<COMPUTER {JSON}>> marker with valid JSON and an offered action, no prose, fences or second request."
@@ -44,7 +53,8 @@ struct ComputerRequest: Equatable {
         .drag: ["from", "to"], .scroll: ["x", "y", "dx", "dy"], .type: ["text"], .key: ["keys"],
         .open: ["app", "url", "path"], .focus: ["app", "window"], .tree: ["app", "depth"], .wait: ["seconds"],
         .shell: ["command", "cwd", "timeout"], .read: ["path", "startLine", "lineCount"], .write: ["path", "content"],
-        .task: ["state", "title", "note"]
+        .task: ["state", "title", "note", "question"],
+        .readDatabase: ["path", "query"], .checkApp: ["app"], .scratch: ["state"]
     ]
 
     /// Whether a reply is trying to make a computer request: it starts with the marker, or
@@ -139,7 +149,17 @@ struct ComputerRequest: Equatable {
             request.taskState = state
             request.title = try string(args, "title", limit: 200)
             request.note = try string(args, "note", limit: 4000)
+            request.question = try string(args, "question", limit: 1000)
             if state == "start", request.title?.isEmpty != false { throw nativeFailure("No computer action ran. task start needs a short title.") }
+        case .readDatabase:
+            guard let path = try string(args, "path", limit: 1024), let query = try string(args, "query", limit: 8000), !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw nativeFailure("No computer action ran. readDatabase needs a path and one query.") }
+            try validatePath(path); request.path = path; request.query = query
+        case .checkApp:
+            guard let app = args["app"] as? String, InstalledAppCheck.choices.contains(app) else { throw nativeFailure(AppEdition.isBeta ? "No computer action ran. checkApp takes \"beta\"." : "No computer action ran. checkApp takes \"stable\", \"staging\" or \"beta\".") }
+            request.app = app
+        case .scratch:
+            guard let state = args["state"] as? String, ["new", "clear"].contains(state) else { throw nativeFailure("No computer action ran. scratch state must be new or clear. Silkwire keeps track of which folders are yours.") }
+            request.scratchState = state
         }
         return request
     }
@@ -193,6 +213,9 @@ struct ComputerRequest: Equatable {
         case .shell: return "Run `" + limitedUTF16(command ?? "", to: 160) + "`" + (cwd.map { " in " + $0 } ?? "")
         case .read: return "Read " + (path ?? "")
         case .write: return "Write \(content?.utf8.count ?? 0) bytes to " + (path ?? "")
+        case .readDatabase: return "Look something up in the database " + (((path ?? "") as NSString).lastPathComponent)
+        case .checkApp: return "Check which version of the \(app ?? "") Silkwire app is installed"
+        case .scratch: return scratchState == "clear" ? "Clear its own scratch folders" : "Make a scratch folder"
         case .task: return "Task " + (taskState ?? "") + ((title ?? note).map { ": " + limitedUTF16($0, to: 160) } ?? "")
         }
     }

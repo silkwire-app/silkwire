@@ -5,6 +5,11 @@ import SwiftUI
 /// macOS permissions, durable tasks and the audit log.
 struct ComputerSettingsView: View {
     @ObservedObject var center: ComputerControlCenter
+    /// The teammates this library really has on this Mac (`ConversationStore.computerControlSeats`):
+    /// never the unnamed local OpenClaw placeholder of a fresh library.
+    var seats: [String]
+    /// A task's room, for what its teammate is waiting on.
+    var room: (String) -> Conversation? = { _ in nil }
     @State private var newTitle = ""
     @State private var newPhrases = ""
     @State private var newFolder = ""
@@ -15,17 +20,25 @@ struct ComputerSettingsView: View {
 
     var body: some View {
         Group {
-            Section("Computer control · Staging") {
+            SettingsGroup("Computer control") {
                 Text("Teammates can see the screen, click, type, open apps, read UI elements and run commands as you, with real network and full disk access. They drive only after you've been idle, and any real mouse or keyboard input from you pauses them at once.").font(.callout)
-                ForEach(agents, id: \.self) { agent in
+                ForEach(seats, id: \.self) { agent in
                     Toggle("\(names[agent] ?? agent) may control this Mac", isOn: Binding(get: { center.settings.enabled(agent) }, set: { value in center.update { $0.enabledAgents[agent] = value } }))
                 }
-                Stepper(value: Binding(get: { center.settings.idleSeconds }, set: { value in center.update { $0.idleSeconds = value } }), in: 5...300, step: 5) {
-                    Text("Wait until I've been idle \(Int(center.settings.idleSeconds)) seconds")
+                HStack {
+                    Text("Wait until I've been idle").font(.callout)
+                    Spacer(minLength: 12)
+                    Picker("Wait until I've been idle", selection: Binding(get: { Int(center.settings.idleSeconds) }, set: { value in center.update { $0.idleSeconds = Double(value) } })) {
+                        ForEach(Array(stride(from: 5, through: 300, by: 5)), id: \.self) { seconds in
+                            Text("\(seconds) seconds").tag(seconds)
+                        }
+                    }
+                    .pickerStyle(.menu).labelsHidden().fixedSize()
+                    .accessibilityLabel("Wait until I've been idle")
                 }
-                Text("“Let them drive” on the banner skips the wait until your next input. Builder's private-workspace lane for review builds is unchanged.").font(.caption).foregroundStyle(.secondary)
+                Text("“Let them drive” on the banner skips the wait until your next input.").font(.caption).foregroundStyle(.secondary)
             }
-            Section("macOS permissions") {
+            SettingsGroup("macOS permissions", footer: "macOS ties these grants to this exact build. After installing a new \(AppEdition.stagingWord)build, grant them again if the rows show Off.") {
                 let _ = permissionsChecked
                 permissionRow("Accessibility (pointer, keyboard, UI elements)", granted: NativeComputerDriver.accessibilityGranted, pane: "Privacy_Accessibility")
                 permissionRow("Screen Recording (screenshots)", granted: NativeComputerDriver.screenRecordingGranted, pane: "Privacy_ScreenCapture")
@@ -34,13 +47,17 @@ struct ComputerSettingsView: View {
                     Button("Check again") { permissionsChecked = Date() }
                 }
                 Text(center.driver.backendName).font(.caption).foregroundStyle(.secondary)
-                Text("macOS ties these grants to this exact build. After installing a new Staging build, grant them again if the rows show Off.").font(.caption).foregroundStyle(.secondary)
             }
-            Section("Connections") {
+            SettingsGroup("Connections") {
                 Text("What the agents can reach through the shell. Secrets are used but never shown here or in the audit log.").font(.caption).foregroundStyle(.secondary)
-                Toggle("GitHub (Jason's existing sign-in)", isOn: Binding(get: { center.connectionConnected(AskFirstPolicy.github) }, set: { center.setConnection(AskFirstPolicy.github, connected: $0) }))
+                Toggle("GitHub (your existing sign-in)", isOn: Binding(get: { center.connectionConnected(AskFirstPolicy.github) }, set: { center.setConnection(AskFirstPolicy.github, connected: $0) }))
                 Text("On: clone, branch, commit, push to their own branch and open PRs freely; merging to main, force-pushing and deleting branches ask first. Off: push/pull/fetch/clone/gh are refused; local Git still works.").font(.caption).foregroundStyle(.secondary)
-                Toggle("Server (Hostinger VPS)", isOn: Binding(get: { center.connectionConnected(AskFirstPolicy.server) }, set: { center.setConnection(AskFirstPolicy.server, connected: $0) }))
+                if !center.settings.serverSetUp {
+                    // No server row until the person adds one; adding it leaves it off.
+                    Button("Add a server…") { center.setUpServer() }
+                    Text("No server is set up. Agents can't use ssh, scp or rsync.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                Toggle("Server", isOn: Binding(get: { center.connectionConnected(AskFirstPolicy.server) }, set: { center.setConnection(AskFirstPolicy.server, connected: $0) }))
                 if center.connectionConnected(AskFirstPolicy.server) {
                     if let key = center.agentKey {
                         Text("Agent key: \(key.fingerprint)").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -55,15 +72,15 @@ struct ComputerSettingsView: View {
                         }
                         Text("Read logs, status and files freely. Deploys, service restarts, config changes and databases ask first. This key is separate from your personal keys.").font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Text("No dedicated agent key yet. Create one, then add its public key to the VPS yourself; Silkwire never changes the server.").font(.caption).foregroundStyle(.secondary)
+                        Text("No dedicated agent key yet. Create one, then add its public key to the server yourself; Silkwire never changes the server.").font(.caption).foregroundStyle(.secondary)
                         Button("Create agent SSH key") { center.createAgentKey() }
                     }
                 } else {
                     Text("Off: ssh, scp and rsync to a server are refused.").font(.caption).foregroundStyle(.secondary)
                 }
+                }
             }
-            Section("Ask me first") {
-                Text("Agents ask before these. Everything else proceeds and is recorded in the audit log.").font(.caption).foregroundStyle(.secondary)
+            SettingsGroup("Ask me first", footer: "Agents ask before these. Everything else proceeds and is recorded in the audit log.") {
                 ForEach(center.settings.rules) { rule in
                     HStack {
                         Toggle(isOn: Binding(get: { rule.enabled }, set: { value in center.update { settings in if let i = settings.rules.firstIndex(where: { $0.id == rule.id }) { settings.rules[i].enabled = value } } })) {
@@ -87,30 +104,29 @@ struct ComputerSettingsView: View {
                     }.disabled(newTitle.trimmingCharacters(in: .whitespaces).isEmpty || newPhrases.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
                 Text("Custom phrases match commands, app and window names, paths, web addresses and typed text, ignoring case.").font(.caption).foregroundStyle(.secondary)
-                Text("Project folders (deleting inside these never asks)").font(.subheadline)
+                Text("Folders exempt from deletion confirmation").font(.subheadline)
                 ForEach(center.settings.projectFolders, id: \.self) { folder in
                     HStack { Text(folder).font(.system(.callout, design: .monospaced)); Spacer(); Button { center.update { $0.projectFolders.removeAll { $0 == folder } } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless) }
                 }
                 HStack {
-                    TextField("~/Projects or /absolute/path", text: $newFolder)
+                    TextField("Absolute folder path", text: $newFolder)
                     Button("Add folder") { center.update { $0.projectFolders.append(newFolder.trimmingCharacters(in: .whitespaces)) }; newFolder = "" }
                         .disabled(!(newFolder.hasPrefix("/") || newFolder.hasPrefix("~/")) || newFolder.trimmingCharacters(in: .whitespaces).count < 3)
                 }
-                Text("Each Project's granted folders count too. These checks recognize common commands and apps; they are not a sandbox, so review the audit log.").font(.caption).foregroundStyle(.secondary)
+                Text("Older project grants can also carry a deletion exemption. New read grants leave the deletion rules as saved. These checks recognize common commands and apps.").font(.caption).foregroundStyle(.secondary)
             }
-            Section("Agent tasks") {
-                let shown = center.tasks.suffix(12).reversed()
-                if shown.isEmpty { Text("No agent tasks yet.").foregroundStyle(.secondary) }
-                ForEach(Array(shown)) { task in ComputerTaskRow(task: task, center: center) }
+            SettingsGroup("Agent tasks") {
+                if center.tasks.isEmpty { Text("No agent tasks yet.").foregroundStyle(.secondary) }
+                PagedRows(name: "agent tasks", items: center.tasks.reversed(), recent: center.tasks.count >= ComputerControlCenter.taskLimit ? center.tasks.count : nil) { task in ComputerTaskRow(task: task, center: center, job: room(task.conversationID).map { BackgroundJobRule.step(for: task.agent, in: $0) } ?? .clear) }
             }
-            Section("Audit log") {
+            SettingsGroup("Audit log") {
                 Picker("Show", selection: $agentFilter) {
                     Text("Everyone").tag("all")
-                    ForEach(agents, id: \.self) { Text(names[$0] ?? $0).tag($0) }
+                    ForEach(seats, id: \.self) { Text(names[$0] ?? $0).tag($0) }
                 }.pickerStyle(.segmented)
-                let entries = center.recent.filter { agentFilter == "all" || $0.agent == agentFilter }.prefix(150)
+                let entries = center.recent.filter { agentFilter == "all" || $0.agent == agentFilter }
                 if entries.isEmpty { Text("No computer actions recorded yet.").foregroundStyle(.secondary) }
-                ForEach(Array(entries)) { entry in
+                PagedRows(name: "audit log entries", items: entries, recent: center.olderAuditOnDisk ? center.recent.count : nil, key: agentFilter) { entry in
                     HStack(alignment: .top, spacing: 8) {
                         Text(entry.at.formatted(date: .abbreviated, time: .standard)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).frame(width: 130, alignment: .leading)
                         VStack(alignment: .leading, spacing: 2) {
@@ -156,9 +172,11 @@ private struct AuditScreenshotView: View {
 struct ComputerTaskRow: View {
     let task: AgentTask
     @ObservedObject var center: ComputerControlCenter
+    /// What this teammate's background job means for it right now (BackgroundJobRule).
+    var job: BackgroundJobRule.Step = .clear
     var body: some View {
         HStack(spacing: 8) {
-            Circle().fill(task.state == "running" ? Color.purple : task.state == "blocked" ? .orange : task.state == "done" ? .green : .secondary).frame(width: 8, height: 8)
+            Circle().fill(task.state == "running" ? Color.purple : asksUser ? .orange : task.state == "done" ? .green : .secondary).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(names[task.agent] ?? task.agent) · \(task.title)").font(.callout.weight(.medium)).lineLimit(1)
                 HStack(spacing: 6) {
@@ -168,18 +186,28 @@ struct ComputerTaskRow: View {
                     }
                     Text("· \(task.steps) steps").font(.caption).foregroundStyle(.secondary)
                 }
-                if !task.progress.isEmpty { Text(task.progress).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if asksUser, let question = task.question { Text(question).font(.caption).foregroundStyle(.orange).lineLimit(3).textSelection(.enabled) }
+                else if !task.progress.isEmpty { Text(task.progress).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             }
             Spacer(minLength: 4)
             if task.active { Button("Stop") { center.stopTask(task.id) }.tint(.red).help("Stop this task. Its teammate stops driving, and Silkwire won't continue it.") }
         }
     }
+    private var asksUser: Bool { Self.needsUser(task, approval: center.pending.contains { $0.agent == task.agent && $0.conversationID == task.conversationID }) }
     private var label: String {
+        Self.label(task, job: job, wheel: center.wheel, approval: center.pending.contains { $0.agent == task.agent && $0.conversationID == task.conversationID })
+    }
+    /// Only a question the user can answer: an approval waiting, or a paused task that asks one.
+    static func needsUser(_ task: AgentTask, approval: Bool) -> Bool { task.active && approval || task.state == "blocked" && task.question != nil }
+    static func label(_ task: AgentTask, job: BackgroundJobRule.Step, wheel: DriveArbiter.Status, approval: Bool) -> String {
+        if needsUser(task, approval: approval) { return "Needs you" }
+        if task.active, case .waiting = job { return BackgroundJobWords.waiting }
+        if task.state == "running", case .held = job { return "Paused" }
         if task.resumeAfterRestart && task.state == "running" { return "Resumes when its conversation reconnects" }
-        if let agent = center.wheel.agent, agent == task.agent, task.state == "running" {
-            switch center.wheel { case .driving: return "Driving"; case .waiting: return "Waiting to drive"; case .paused: return "Paused: you have the wheel"; case .none: break }
+        if let agent = wheel.agent, agent == task.agent, task.state == "running" {
+            switch wheel { case .driving: return "Driving"; case .waiting: return "Waiting to drive"; case .paused: return "Paused: you have the wheel"; case .none: break }
         }
-        return ["running": "Working", "blocked": "Needs you", "done": "Done", "stopped": "Stopped"][task.state] ?? task.state
+        return ["running": "Working", "blocked": "Paused", "done": "Done", "stopped": "Stopped"][task.state] ?? task.state
     }
     static func elapsed(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds))
@@ -192,25 +220,17 @@ struct ComputerTaskRow: View {
 struct ComputerTaskStrip: View {
     @ObservedObject var center: ComputerControlCenter
     let conversationID: String
+    /// The room's saved jobs, so a waiting teammate says what it waits for.
+    let room: Conversation
     var body: some View {
         let tasks = center.tasks.filter { $0.conversationID == conversationID && $0.active }
         let approvals = center.pending.filter { $0.conversationID == conversationID }
         if !tasks.isEmpty || !approvals.isEmpty || center.wheel != .none {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(approvals) { approval in
-                    HStack(spacing: 8) {
-                        Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("\(names[approval.agent] ?? approval.agent) asks first: \(approval.summary)").font(.callout.weight(.medium)).lineLimit(2)
-                            Text(approval.ruleTitle + " · " + approval.reason).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            if !approval.detail.isEmpty, approval.detail != approval.summary { Text(approval.detail).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled) }
-                        }
-                        Spacer(minLength: 4)
-                        Button("Deny") { center.resolve(approval.id, allow: false) }
-                        Button("Allow once") { center.resolve(approval.id, allow: true) }.buttonStyle(.borderedProminent).tint(.orange)
-                    }
+                    AskQuestionView(approval: approval, center: center)
                 }
-                ForEach(tasks) { task in ComputerTaskRow(task: task, center: center) }
+                ForEach(tasks) { task in ComputerTaskRow(task: task, center: center, job: BackgroundJobRule.step(for: task.agent, in: room)) }
                 if center.wheel != .none, tasks.isEmpty || !tasks.contains(where: { $0.agent == center.wheel.agent }) {
                     HStack {
                         Text(wheelText).font(.caption).foregroundStyle(.secondary)

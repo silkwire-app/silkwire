@@ -23,11 +23,12 @@ import Foundation
         check(SiloLayout.slideOverReaderWidth(available: 2800, preferred: 99_999) == SiloLayout.maximumReaderWidth, "the page never grows past its maximum")
 
         let app = (try? String(contentsOfFile: "Sources/Silkwire/SilkwireApp.swift", encoding: .utf8)) ?? ""
-        check(app.contains("library.open && library.reading && openSiloConversations.count > 2"), "the page slides over whenever three or more rooms are open")
-        check(app.contains("if library.open && library.reading && !readerSlidesOver {"), "rooms are only filtered when the page sits beside one or two rooms, never while it slides over")
-        check(app.contains("library.open && library.reading && !readerSlidesOver && companion != nil") && app.contains("library.open && library.reading && !readerSlidesOver ? SiloLayout.sideBySide("), "sliding over never uses the side-by-side layout that shrinks the rooms")
-        check(app.contains(".transition(.move(edge: .trailing).combined(with: .opacity))"), "the page slides in from the right")
-        check(app.contains("split == nil && !readerSlidesOver {"), "the full-cover page for narrow windows doesn't also appear while sliding over")
+        // Panels 1 (Nov 24): Alexandria always slides over the rooms as a drawer, with any number of rooms open.
+        let drawer = (try? String(contentsOfFile: "Sources/Silkwire/PanelDrawer.swift", encoding: .utf8)) ?? ""
+        check(app.contains("case .alexandria:\n            AlexandriaDrawerPanel(") && !app.contains("readerSlidesOver"), "a page slides over the rooms however many are open")
+        check(app.contains("let rooms = openSiloConversations") && !app.contains("visibleSilos("), "rooms are never filtered or shrunk for a page")
+        check(!app.contains("SiloLayout.sideBySide(") && !app.contains("SiloLayout.pairSideBySide("), "the side-by-side layout that shrank the rooms is no longer used")
+        check(drawer.contains(".transition(.move(edge: .trailing).combined(with: .opacity))"), "the drawer slides in from the right")
         print("PASS: \(count) Alexandria slide-over checks (rendered animation not verified)")
     }
 }

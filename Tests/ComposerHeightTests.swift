@@ -12,10 +12,11 @@ import Foundation
         check(SiloLayout.clampedComposer(5000) == SiloLayout.maximumComposerHeight, "it can't be dragged taller than its limit")
         check(SiloLayout.clampedComposer(.nan) == SiloLayout.defaultComposerHeight, "bad values fall back to the default")
         let app = (try? String(contentsOfFile: "Sources/Silkwire/SilkwireApp.swift", encoding: .utf8)) ?? ""
-        check(app.contains("@AppStorage(\"composer.fieldHeight\")"), "the chosen height is remembered")
+        check(app.contains("@AppStorage(\"composer.fieldHeight\", store: SilkwireDefaults.store)"), "the chosen height is remembered")
         check(app.contains("HeightGrip().offset(y: -6).gesture(composerResizeGesture)"), "the composer's top edge has a visible drag grip")
         check(!app.contains(".frame(height: 82)"), "no fixed 82-point writing space remains")
-        check(app.contains("You're viewing an archived conversation. It's read-only.") && app.contains("Restore to continue"), "archived conversations opened from search explain themselves and offer Restore")
+        // Pass 5 (Codex 10516ea) says "room" instead of "conversation" in this banner.
+        check(app.contains("You're viewing an archived room. It's read-only.") && app.contains("Restore to continue"), "archived rooms opened from search explain themselves and offer Restore")
         print("PASS: \(count) composer height and archived-view checks")
     }
 }

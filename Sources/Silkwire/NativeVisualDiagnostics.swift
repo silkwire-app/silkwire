@@ -40,7 +40,7 @@ extension View {
 
     | Task | Owner | Evidence |
     | --- | --- | --- |
-    | Layout | Eve | Multiple lines of long text exercise all three columns and continuous backgrounds. |
+    | Layout | OpenClaw | Multiple lines of long text exercise all three columns and continuous backgrounds. |
     | Build | Claude | `--literal` and **formatted** text |
 
     ```swift
@@ -51,10 +51,10 @@ extension View {
         var checks: [[String: Any]] = []
         func record(_ name: String, _ passed: Bool) { checks.append(["name": name, "passed": passed]) }
         store.preferencesForVisualDiagnostics()
-        store.conversation.messages = (0..<18).map { index in Message(author: index.isMultiple(of: 2) ? "Eve" : "Codex", text: "Fixture \(index)\n\n" + tableFixture, state: "completed") }
+        store.conversation.messages = (0..<18).map { index in Message(author: index.isMultiple(of: 2) ? "OpenClaw" : "Codex", text: "Fixture \(index)\n\n" + tableFixture, state: "completed") }
         store.conversation.draft = "Synthetic resize draft -- exact characters"
         let originalIDs = store.conversation.messages.map(\.id), originalText = store.conversation.messages.map(\.text)
-        UserDefaults.standard.set(true, forKey: "composer.sidePanel")
+        SilkwireDefaults.store.set(true, forKey: "composer.sidePanel")
         try? await Task.sleep(for: .milliseconds(700))
         guard let window = NSApp.windows.first(where: { $0.title.contains("Silkwire") && $0.contentView != nil }) else { record("native resize window available", false); return checks }
         func transcriptScroll(_ view: NSView) -> NSScrollView? {

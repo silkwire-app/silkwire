@@ -179,7 +179,7 @@ audit stay on this Mac.
 
 ## GitHub and the server
 
-Agents reach GitHub and Jason's Hostinger VPS through the unsandboxed `shell` lane,
+Agents reach GitHub and Jason's Example Hosting Server through the unsandboxed `shell` lane,
 using his existing sign-ins. Two things gate this, both in Settings → Agents →
 Connections, and both start connected/available.
 
@@ -193,7 +193,7 @@ Connections, and both start connected/available.
 - Disconnecting GitHub refuses `push`/`pull`/`fetch`/`clone`/`gh`; local Git still
   works.
 
-**Server** (Hostinger VPS):
+**Server** (Example Hosting Server):
 
 - Silkwire generates a dedicated `silkwire-agents` ed25519 key, kept in the Staging
   library (`Computer Control/Keys/`), separate from Jason's personal keys so he can

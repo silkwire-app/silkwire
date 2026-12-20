@@ -33,7 +33,7 @@ import AppKit
         }
         check(AriArt.svg(.silverViolet).contains("#a596d6") && !AriArt.svg(.graphite).contains("#a596d6"), "violet only in the Midnight finish")
         let app = try String(contentsOf: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Sources/Silkwire/SilkwireApp.swift"), encoding: .utf8)
-        check(app.contains("AriSidebarMark()") || app.contains("AriWalkingMark("), "sidebar uses Ari (still or walking)")
+        check(app.contains("AriOnDivider(lineY: sidebarDividerY, reduceMotion: store.preferences.reduceMotion)") && !app.contains("AriSidebarMark()") && !app.contains("AriWalkingMark(") && !app.contains("AriOnWire("), "the sidebar shows Ari alone on the divider: no wordmark, no web line (sidebar fix 1, Dec 3)")
         check(AriSidebarMark.nameLift < 0 && AriSidebarMark.nameLift >= -8, "name sits closer under the wire without touching it")
         let brand = try String(contentsOf: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Sources/Silkwire/BrandMark.swift"), encoding: .utf8)
         check(brand.contains("VStack(spacing: 0)"), "no extra gap between Ari and the name")

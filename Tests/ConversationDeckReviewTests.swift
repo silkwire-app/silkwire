@@ -107,7 +107,7 @@ import AppKit
         check(transports.reduce(0) { $0 + $1.closes } == closesBefore, "busy navigation never closes the active synthetic session")
         try await wait("completed synthetic reply") { !store.busy }
         let expected = (0..<40).map { "chunk-\($0)|" }.joined()
-        check(store.conversation.messages.contains { $0.author == "Eve" && $0.text == expected && $0.state == "completed" }, "refused navigation leaves the full reply attached to A")
+        check(store.conversation.messages.contains { $0.author == names["eve"]! && $0.text == expected && $0.state == "completed" }, "refused navigation leaves the full reply attached to A")
         check(transports.reduce(0) { $0 + $1.prompts.count } == 1, "navigation attempts do not duplicate or retarget the request")
         check(slide() && store.conversation.id == b.id && deck.focusedID == b.id, "idle slide commits only after real store selection succeeds")
         check(store.conversation.draft == b.draft && store.conversation.draftAttachments.first?.data == b.draftAttachments.first?.data, "B receives its own draft and attachment rather than A's")
@@ -124,7 +124,7 @@ import AppKit
         sync()
         check(store.conversation.draft == "A next draft while replying 👻" && store.conversation.messages.contains { $0.text == expected }, "A's next draft and completed reply survive other silo work")
         check(store.save(), "review fixture reaches a critical durable save")
-        let persisted = try JSONDecoder().decode(ConversationWorkspace.self, from: Data(contentsOf: workspaceURL))
+        let persisted = try JSONWorkspacePersister.load(from: workspaceURL)
         check(persisted.conversations.count == 3 && persisted.conversations.allSatisfy { !$0.archived }, "saved workspace is complete and unarchived, not a copy of visible columns")
         check(persisted.conversations.first { $0.id == b.id }?.identities["eve"]?.id == b.identities["eve"]?.id, "hidden chat's provider identity remains associated with its own conversation")
         let restored = SiloNavigator.synced(SiloNavigator.decode(savedDeck), current: persisted.activeID, available: Set(persisted.conversations.map(\.id)))
@@ -160,7 +160,7 @@ import AppKit
         let closeSource = section("private func closeSilo()", "@ViewBuilder private var siloControls")
         check(closeSource.contains("guard store.selectConversation(next.show) else") && closeSource.contains("return }") && closeSource.contains("deck = next.deck"), "UI close source retains selection-before-removal refusal guard")
         check(!closeSource.contains("archiveConversation") && !closeSource.contains("deleteConversation"), "close UI is not wired to archive or delete actions")
-        check(source.contains(".onAppear { deck = SiloNavigator.decode(savedDeck); syncDeck() }") && source.contains("syncDeck(); shownLimit = TranscriptWindow.initial"), "UI restores hints and synchronizes conversation changes with the reviewed navigator")
+        check(source.contains(".onAppear { deck = SiloNavigator.decode(savedDeck); syncDeck() }") && source.contains(".onChange(of: store.conversation.id) { _, _ in syncDeck();"), "UI restores hints and synchronizes conversation changes with the reviewed navigator")
         print("ConversationDeckReviewTests: \(checks) checks, \(failures) failures; synthetic store/controller integration and source contracts, not rendered UI or concurrent-session acceptance.")
         if failures > 0 { exit(1) }
     }

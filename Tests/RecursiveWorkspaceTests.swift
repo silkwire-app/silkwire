@@ -18,7 +18,7 @@ import Foundation
             guard result.exitCode == 0 else { throw nativeFailure(result.stderr) }; return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         _ = try await git(["init", "-q"]); _ = try await git(["add", "hello.swift"])
-        _ = try await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "commit", "-qm", "Example"])
+        _ = try await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "Example"])
         let head = try await git(["rev-parse", "HEAD"]), bundle = handoff.appendingPathComponent("review.bundle")
         _ = try await git(["bundle", "create", bundle.path, "HEAD"])
         let grant = NativeProjectFolderGrant(id: "all-projects", name: "All Projects", root: projects)

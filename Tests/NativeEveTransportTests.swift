@@ -46,6 +46,7 @@ import Foundation
     var seq = 0
     var staging = false, policyMissing = false, exposedTool = false
     var policyCount = 0, stagingContract = false
+    var stopReason = "stop"
     var responseText = "confirmed final reply"
     var preservedStagingImage = false
     var expectedCapabilities: String?
@@ -64,7 +65,7 @@ import Foundation
     func stop() { connections.forEach { $0.cancel() }; connections.removeAll() }
     func send(_ connection: GatewayMemorySocket, _ frame: [String: Any]) { connection.deliver(frame) }
     func reply(_ connection: GatewayMemorySocket, _ id: String, _ payload: [String: Any]) { send(connection, ["type": "res", "id": id, "ok": true, "payload": payload]) }
-    var message: [String: Any] { ["role": "assistant", "content": [["type": "text", "text": responseText]], "stopReason": "stop", "__openclaw": ["id": "fixture-message", "runId": currentRun]] }
+    var message: [String: Any] { ["role": "assistant", "content": [["type": "text", "text": responseText]], "stopReason": stopReason, "__openclaw": ["id": "fixture-message", "runId": currentRun]] }
     func history() -> [String: Any] {
         ["sessionKey": session, "sessionInfo": ["hasActiveRun": active, "activeRunIds": active ? [currentRun] : []], "pendingInputs": ["queuedCount": 0], "messages": completed ? [message] : []]
     }
@@ -122,6 +123,10 @@ import Foundation
                 chat(connection, localSeq: 2, state: "delta", text: "preview")
                 active = false; completed = true
                 chat(connection, localSeq: 3, state: "final")
+            } else if mode == "refusal" {
+                chat(connection, localSeq: 1, state: "delta", text: "Received partial")
+                active = false; completed = false; seq += 1
+                send(connection, ["type": "event", "event": "chat", "seq": seq, "payload": ["sessionKey": session, "runId": currentRun, "seq": 2, "state": "error", "error": ["category": "misalignmentPolicyViolation", "message": "FAKE_SECRET"]]])
             } else if mode == "premature" {
                 chat(connection, localSeq: 1, state: "final") // Still active: final is not proof of settlement.
             } else if mode == "gap" {
@@ -160,11 +165,13 @@ import Foundation
         let transport = NativeEveTransport(conversationID: "synthetic-fixture", configurationURL: fixture.config, socketFactory: fixture.socket)
         defer { transport.close() }
         var deltas = "", replacement = "", terminal = "", recoveries = 0
+        var refusal: ProviderTurnFailure?
         transport.eventHandler = { event in
             switch event {
             case .delta(let text): deltas += text
             case .replace(let text): replacement = text
             case .finished(let status, _): terminal = status
+            case .providerFailure(let value): refusal = value
             case .recovery(_, let status, let text): if status == "completed" && text == "confirmed final reply" { recoveries += 1 }
             default: break
             }
@@ -176,6 +183,24 @@ import Foundation
         try require(deltas == "visible preview", "foreign runs and duplicate run-local deltas are fenced")
         try require(replacement == "confirmed final reply", "completion requires exact full-message history result")
         try require(transport.identity?.runId == nil, "confirmed completion clears persisted in-flight run")
+        fixture.mode = "refusal"; deltas = ""; replacement = ""
+        let sendsBefore = fixture.sendCount
+        try await transport.send(text: "Synthetic refusal", requestID: "refusal-request", attachments: [], capabilities: "none")
+        try await wait { refusal != nil }
+        try require(refusal?.kind == .refusal && refusal?.details.contains("FAKE_SECRET") == false, "OpenClaw structured refusal safely projected")
+        try require(deltas == "Received partial" && replacement.isEmpty, "OpenClaw refusal keeps received text without recovering history")
+        try require(fixture.sendCount == sendsBefore + 1 && transport.identity?.id == identity.id, "OpenClaw refusal does not resend or reset session")
+        for (stop, text, kind) in [("error", "[Repetitive output stopped]", "repetition"), ("length", "unfinished", "length"), ("FAKE_SECRET", "unfinished", "unrecognized")] {
+            refusal = nil; deltas = ""; replacement = ""; terminal = ""
+            let count = fixture.sendCount
+            fixture.mode = "complete"; fixture.stopReason = stop; fixture.responseText = text
+            try await transport.send(text: "Synthetic termination", requestID: UUID().uuidString, attachments: [], capabilities: "none")
+            try await wait { refusal != nil || !terminal.isEmpty }
+            try require(refusal?.category == kind && refusal?.summary.contains("FAKE_SECRET") == false &&
+                        deltas == "visible preview" && replacement.isEmpty && fixture.sendCount == count + 1,
+                        "Exact OpenClaw history preserves preview and safely reports " + kind)
+        }
+        fixture.stopReason = "stop"; fixture.responseText = "confirmed final reply"; refusal = nil
         fixture.mode = "premature"; terminal = ""
         try await transport.send(text: "synthetic intermediate final", requestID: "fixture-intermediate", attachments: [], capabilities: "none")
         try await Task.sleep(nanoseconds: 100_000_000)
@@ -218,6 +243,13 @@ import Foundation
         let detail = try await transport.connectionDetail()
         try require(detail.signedIn && detail.usage.isEmpty, "connection status is verified and unreported usage stays empty")
         transport.close()
+        fixture.mode = "complete"; fixture.active = false; fixture.completed = false
+        let renewed = NativeEveTransport(conversationID: UUID().uuidString.lowercased(), configurationURL: fixture.config, socketFactory: fixture.socket)
+        let renewedIdentity = try await renewed.connect(ProviderIdentity(id: "", started: false, sessionEpoch: 1), capabilities: "none")
+        try require(renewedIdentity.id.hasSuffix(":collab-e1") && renewedIdentity.sessionEpoch == 1 && renewedIdentity.started == false, "a new session number gives Eve a different session key")
+        let resumedIdentity = try await renewed.connect(renewedIdentity, capabilities: "none")
+        try require(resumedIdentity.id == renewedIdentity.id, "Eve keeps the new key when she reconnects")
+        renewed.close()
         fixture.staging = true; fixture.mode = "complete"; fixture.active = false; fixture.completed = false
         let staging = NativeEveTransport(conversationID: UUID().uuidString.lowercased(), configurationURL: fixture.config, staging: true, socketFactory: fixture.socket)
         defer { staging.close() }

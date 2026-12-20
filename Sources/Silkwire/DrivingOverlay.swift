@@ -31,7 +31,7 @@ import SwiftUI
     func setHidden(_ value: Bool) { hidden = value; update() }
     func update() {
         guard let center else { return }
-        let showBanner = !hidden && (center.wheel != .none || !center.pending.isEmpty)
+        let showBanner = !hidden && center.wheel != .none
         if showBanner {
             if let screen = NSScreen.screens.first {
                 let size = banner.contentView?.fittingSize ?? NSSize(width: 760, height: 60)
@@ -53,21 +53,7 @@ struct DriveBannerView: View {
     @ObservedObject var center: ComputerControlCenter
     private func name(_ agent: String) -> String { names[agent] ?? agent }
     var body: some View {
-        VStack(spacing: 6) {
-            if center.wheel != .none { wheelRow }
-            ForEach(center.pending) { approval in
-                HStack(spacing: 10) {
-                    Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(name(approval.agent)) asks first: \(approval.summary)").font(.system(size: 13, weight: .semibold)).lineLimit(2)
-                        Text(approval.ruleTitle + " · " + approval.reason).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
-                    }
-                    Spacer(minLength: 8)
-                    Button("Deny") { center.resolve(approval.id, allow: false) }
-                    Button("Allow once") { center.resolve(approval.id, allow: true) }.buttonStyle(.borderedProminent).tint(.orange)
-                }
-            }
-        }
+        wheelRow
         .padding(.horizontal, 16).padding(.vertical, 10)
         .frame(minWidth: 360, maxWidth: 760)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))

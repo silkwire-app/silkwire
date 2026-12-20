@@ -2,10 +2,10 @@ import SwiftUI
 
 /// Jason's read/unread markers (like Mail, or Messages' Mark as Unread).
 /// A new teammate reply arrives unread (blue U). Clicking marks it read (green R);
-/// clicking again marks it unread to come back to later. Scrolling never marks anything.
+/// clicking again marks it unread to come back to later. Reaching the newest reply clears the room's count.
 /// Older messages from before this feature have no marker (unread == nil).
 enum ReadMarks {
-    static func isUnread(_ message: Message) -> Bool { message.unread == true }
+    static func isUnread(_ message: Message) -> Bool { message.unread == true && !message.isPassReceipt }
     static func unreadCount(_ messages: [Message]) -> Int { messages.reduce(0) { $0 + (isUnread($1) ? 1 : 0) } }
     /// Read means this version: new text after Jason marked a reply read makes it unread again.
     static func textChanged(_ message: inout Message, newText: String) {

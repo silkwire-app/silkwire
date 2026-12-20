@@ -47,7 +47,7 @@ import Foundation
         check(store.libraryPages.first { $0.id == page.id }!.body == smartSaved, "reload never rewrites the saved North Stars")
         check(store.alexandriaContinuityContext.contains("Parallel rooms"), "the shared plan is available in outgoing quoted continuity context")
         let request = UUID().uuidString
-        store.conversation.messages.append(Message(author: "Eve", text: "A concise handoff.\n<<REMEMBER {\"kind\":\"decision\",\"text\":\"Keep project contexts separate.\"}>>", state: "completed", requestId: request))
+        store.conversation.messages.append(Message(author: names["eve"]!, text: "A concise handoff.\n<<REMEMBER {\"kind\":\"decision\",\"text\":\"Keep project contexts separate.\"}>>", state: "completed", requestId: request))
         store.captureMemory(request: request, agent: "eve")
         check(store.libraryPages.contains { $0.title.hasPrefix("Memory / ") && $0.body.contains("Keep project contexts separate.") }, "curated memory notes become searchable Alexandria handoffs")
         check(store.alexandriaContinuityContext.contains("Keep project contexts separate."), "saved handoff accompanies the next conversation context")
@@ -62,12 +62,12 @@ import Foundation
         let proposal = Proposal(pageID: page.id, baseRevision: current.revision, items: [second, first])
         let command = "<<UPDATE_FUTURE " + String(data: try JSONEncoder().encode(proposal), encoding: .utf8)! + ">>"
         let editRequest = UUID().uuidString
-        store.conversation.messages.append(Message(author: "Eve", text: "Updated the plan.\n" + command, state: "completed", requestId: editRequest))
+        store.conversation.messages.append(Message(author: names["eve"]!, text: "Updated the plan.\n" + command, state: "completed", requestId: editRequest))
         store.captureMemory(request: editRequest, agent: "eve")
         let agentEdited = store.libraryPages.first { $0.id == page.id }!
         check(try FutureMarkdown.decode(agentEdited.body).map(\.id) == [second.id, first.id], "a teammate saves the same shared plan with exact-revision checks")
         let staleRequest = UUID().uuidString
-        store.conversation.messages.append(Message(author: "Eve", text: command, state: "completed", requestId: staleRequest))
+        store.conversation.messages.append(Message(author: names["eve"]!, text: command, state: "completed", requestId: staleRequest))
         store.captureMemory(request: staleRequest, agent: "eve")
         check(store.libraryPages.first { $0.id == page.id }!.revision == agentEdited.revision, "stale teammate proposals cannot erase newer work")
         // A failed independent recovery copy must stop the edit before it replaces any page.
@@ -118,17 +118,17 @@ import Foundation
         struct StarProposal: Encodable { var pageID: UUID; var baseRevision: Int; var items: [FutureItem]; var northStars: String? }
         let reorder = StarProposal(pageID: saved.id, baseRevision: saved.revision, items: drawer.items.reversed(), northStars: nil)
         let req = UUID().uuidString
-        store2.conversation.messages.append(Message(author: "Eve", text: "Reordered.\n<<UPDATE_FUTURE " + String(data: try JSONEncoder().encode(reorder), encoding: .utf8)! + ">>", state: "completed", requestId: req))
+        store2.conversation.messages.append(Message(author: names["eve"]!, text: "Reordered.\n<<UPDATE_FUTURE " + String(data: try JSONEncoder().encode(reorder), encoding: .utf8)! + ">>", state: "completed", requestId: req))
         store2.captureMemory(request: req, agent: "eve")
         drawer.refresh()
         check(drawer.items.map(\.id) == reorder.items.map(\.id) && drawer.northStars == "- Public open-source beta", "agent card updates never drop North Stars")
         let afterReorder = store2.libraryPages.first { $0.id == saved.id }!
         let starEdit = StarProposal(pageID: saved.id, baseRevision: afterReorder.revision, items: drawer.items, northStars: "- Every model, every agent, every provider")
         let req2 = UUID().uuidString
-        store2.conversation.messages.append(Message(author: "Eve", text: "<<UPDATE_FUTURE " + String(data: try JSONEncoder().encode(starEdit), encoding: .utf8)! + ">>", state: "completed", requestId: req2))
+        store2.conversation.messages.append(Message(author: names["eve"]!, text: "<<UPDATE_FUTURE " + String(data: try JSONEncoder().encode(starEdit), encoding: .utf8)! + ">>", state: "completed", requestId: req2))
         store2.captureMemory(request: req2, agent: "eve")
         drawer.refresh()
-        check(drawer.northStars == "- Every model, every agent, every provider" && drawer.lastChange?.by == "Eve", "teammates can edit North Stars, and the drawer says who")
+        check(drawer.northStars == "- Every model, every agent, every provider" && drawer.lastChange?.by == names["eve"], "teammates can edit North Stars, and the drawer says who")
         print("PASS: Alexandria Future, conflict, recovery and curated memory checks")
     }
 }

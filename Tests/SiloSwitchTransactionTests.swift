@@ -29,7 +29,7 @@ import AppKit
         let saved = try JSONDecoder().decode(ConversationWorkspace.self, from: Data(contentsOf: file))
         precondition(saved.activeID == b.id)
         precondition(saved.conversations.first { $0.id == aID }?.draft == "A unsaved edit 🧵")
-        precondition(saved.conversations.first { $0.id == b.id }?.unread == false)
+        precondition(saved.conversations.first { $0.id == b.id }?.unread == true)
         precondition(store.conversation.draft == "B draft" && store.targets == ["eve"])
         precondition(store.conversation.messages.map(\.text) == ["B history"])
         let after = store.persistenceWriteCount

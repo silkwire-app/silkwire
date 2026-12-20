@@ -1,0 +1,86 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+// Scratch generator, run ONLY against an unmodified export of 1d12d36 (Settings redesign
+// step 1). It writes a synthetic test profile that already holds step-1 room overrides and app
+// defaults, saved by 1d12d36's own store, Settings setter and Team panel, for the step-2
+// upgrade test. No provider is contacted: nothing connects (reconnect: false) and the model
+// catalogs are fixture values.
+@main struct MakeSettingsStep1ProfileTests {
+    @MainActor static func main() async throws {
+        setbuf(stdout, nil)
+        guard let out = ProcessInfo.processInfo.environment["SILKWIRE_UPGRADE_PROFILE_OUT"] else { throw nativeFailure("set SILKWIRE_UPGRADE_PROFILE_OUT") }
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.finishLaunching()
+        let claudeModels = [ConnectionModel(id: "fixture-opus", name: "Fixture Opus", efforts: ["low", "medium", "high", "xhigh", "max"]),
+                            ConnectionModel(id: "fixture-sonnet", name: "Fixture Sonnet", efforts: ["low", "medium", "high"])]
+        let codexModels = [ConnectionModel(id: "fixture-sol", name: "Fixture Sol", efforts: ["low", "medium", "high", "xhigh"]),
+                           ConnectionModel(id: "fixture-terra", name: "Fixture Terra", efforts: ["low", "medium"])]
+        func detail(_ agent: String, _ models: [ConnectionModel]) -> ConnectionDetail {
+            ConnectionDetail(agent: agent, installed: true, signedIn: true, account: "Fixture account", model: "Fixture", effort: "Fixture", speed: "Standard", permissions: "Fixture", usage: [], models: models)
+        }
+        let screens = NSScreen.screens.reduce(NSRect.null) { $0.union($1.frame) }
+        let park = NSPoint(x: (screens.isNull ? 0 : screens.minX) - 14000, y: (screens.isNull ? 0 : screens.minY) - 14000)
+        for format in ["sqlite", "json"] {
+            let directory = URL(fileURLWithPath: out).appendingPathComponent(format)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var store: ConversationStore? = ConversationStore(directory: directory, sqlite: format == "sqlite")
+            guard let s = store, var project = s.activeProject, s.storageError == nil else { throw nativeFailure("could not open a fresh \(format) library: \(store?.storageError ?? "")") }
+            project.autoPlaceholder = nil
+            project.name = "Step 1 fixture"
+            project.participants = ["eve", "claude", "codex"]
+            guard s.updateProject(project, reconnect: false) else { throw nativeFailure("project") }
+            s.renameConversation("Alpha")
+            let alpha = s.conversation.id
+            guard s.newConversation(title: "Bravo", reconnect: false) else { throw nativeFailure("Bravo") }
+            let bravo = s.conversation.id
+            guard s.newConversation(title: "Charlie", reconnect: false) else { throw nativeFailure("Charlie") }
+            let charlie = s.conversation.id
+            guard s.selectConversation(alpha, reconnect: false), s.conversation.id == alpha else { throw nativeFailure("back to Alpha") }
+            s.connectionDetails = [detail("claude", claudeModels), detail("codex", codexModels)]
+
+            // App default for Claude, through the setter Settings › Teammates uses.
+            guard s.setAppDefault("fixture-sonnet", .model, for: "claude"), s.setAppDefault("medium", .effort, for: "claude") else { throw nativeFailure("app default") }
+            // Bravo, Claude: model only, the room's own (store call the Team panel makes).
+            s.setRoomOverride("fixture-opus", .model, for: "claude", in: bravo)
+            // Charlie, Claude: an earlier preview pick as 9b9888f saved them (not an override).
+            s.updateConversation(charlie) { $0.teamSettings = ["claude": RoomTeammateSetting(model: nil, effort: "low", speed: nil)] }
+
+            // Alpha, Codex: effort only, with real key events in 1d12d36's own Team panel.
+            final class Box { var selected = "codex" }
+            let box = Box()
+            let window = NSWindow(contentRect: NSRect(origin: park, size: NSSize(width: 900, height: 520)), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let host = NSHostingView(rootView: TeamSettingsPanel(store: s, selected: Binding(get: { box.selected }, set: { box.selected = $0 })))
+            host.frame = NSRect(x: 0, y: 0, width: 900, height: 450)
+            window.contentView?.addSubview(host)
+            window.makeKeyAndOrderFront(nil)
+            func spin() { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+            func press(_ code: UInt16, _ text: String) {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
+                NSApp.postEvent(event, atStart: false)
+                while let next = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.1), inMode: .default, dequeue: true) { NSApp.sendEvent(next) }
+                spin()
+            }
+            spin(); spin()
+            // Stops for Codex: t:eve t:claude t:codex m: m:fixture-sol m:fixture-terra e: e:low e:medium ...
+            for _ in 0..<6 { press(48, "\t") }
+            press(36, "\r")                                       // e:medium
+            host.removeFromSuperview(); window.close(); spin()
+
+            guard s.teamSetting("codex") == RoomTeammateSetting(model: nil, effort: "medium", speed: nil) else { throw nativeFailure("key-driven Codex pick was \(s.teamSetting("codex"))") }
+            guard s.teamSetting("claude", in: bravo) == RoomTeammateSetting(model: "fixture-opus", effort: nil, speed: nil),
+                  s.appDefault("claude") == RoomTeammateSetting(model: "fixture-sonnet", effort: "medium", speed: nil),
+                  s.legacyPreviewPick("claude", in: charlie) == RoomTeammateSetting(model: nil, effort: "low", speed: nil),
+                  s.savedConversation(charlie)?.teamOverrides == nil, s.savedConversation(alpha)?.teamOverrides?["claude"] == nil else { throw nativeFailure("store state") }
+            s.connectionDetails = []
+            guard s.save() else { throw nativeFailure("save: \(s.storageError ?? "")") }
+            s.shutdown()
+            store = nil
+            print("WROTE \(format) profile at \(directory.path)")
+        }
+        print("MakeSettingsStep1ProfileTests: done")
+    }
+}

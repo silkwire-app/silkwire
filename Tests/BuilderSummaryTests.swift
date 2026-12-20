@@ -49,7 +49,9 @@ import Foundation
         let empty = BuilderSummary.parse("Unknown receipt")
         check(empty.headline(messageState: "completed") == "Needs attention", "unknown receipt is not ready")
         let reviewed = BuilderSummary.parse("## Staging work · Eve · review")
-        check(reviewed.headline(messageState: "cancelled") == "Stopped", "cancelled message stopped")
+        // eve-reply-wait-1: a stopped attempt with no build or test command says only that.
+        check(reviewed.headline(messageState: "cancelled") == BuilderSummary.interruptedNoChecks, "cancelled message with no commands: interrupted, no build or tests ran")
+        check(reviewed.interruptedBeforeChecks(messageState: "cancelled") && !reviewed.interruptedBeforeChecks(messageState: "completed"), "only the interrupted state reads as interrupted before any build or test")
         check(reviewed.headline(messageState: "future-state") == "Needs attention", "unknown message state not ready")
         check(reviewed.headline(messageState: "completed") == "Ready for review" && reviewed.commandDescription == "No commands recorded", "review does not invent test evidence")
         let inconsistent = BuilderSummary.parse("## Staging work · Eve · review\n### Command\nswift Scripts/test.swift\nStatus: passed · exit 1")

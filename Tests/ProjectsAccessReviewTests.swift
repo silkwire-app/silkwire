@@ -5,7 +5,7 @@ import Foundation
     static func main() throws {
         setbuf(stdout, nil)
         let fm = FileManager.default
-        let fixture = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("projects-review-" + UUID().uuidString)
+        let fixture = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("projects-review-" + UUID().uuidString)
         let projects = fixture.appendingPathComponent("Projects")
         let library = fixture.appendingPathComponent("Staging")
         let outside = fixture.appendingPathComponent("Outside")

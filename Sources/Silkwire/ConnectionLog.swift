@@ -3,17 +3,17 @@ import AppKit
 
 /// One shared, plain-text history of every teammate's connection: connects, drops,
 /// reconnects and failures, each with its reason. Lives in this app's own library
-/// (Diagnostics/connections.log). Only timings, states, reasons and exit codes are
-/// written, never message text or credentials. Kept small: past 400 KB the oldest half
+/// (Diagnostics/connections.log). Timings, states, reasons, room IDs and exit codes, plus
+/// for a non-zero Claude exit one fixed stderr category (ProviderStderrCategory). Never
+/// stderr text, message text or credentials. Kept small: past 400 KB the oldest half
 /// is dropped.
 enum ConnectionLog {
     static var folderOverride: URL?
     static var url: URL { (folderOverride ?? WorkspaceEnvironment.current.library.appendingPathComponent("Diagnostics", isDirectory: true)).appendingPathComponent("connections.log") }
     private static let lock = NSLock()
 
-    static func line(agent: String, event: String, detail: String, at date: Date = Date()) -> String {
-        let clean = String(detail.replacingOccurrences(of: "\n", with: " ").prefix(240))
-        return "\(ISO8601DateFormatter().string(from: date)) \(agent) \(event) \(clean)\n"
+    static func line(agent: String, event: String, room: String? = nil, detail: String, at date: Date = Date()) -> String {
+        ConnectionLogText.line(agent: agent, event: event, room: room, detail: detail, at: date)
     }
     /// The last reason a new entry could not be saved, or nil once a save succeeds.
     /// Shown in Connection history so a broken log is never mistaken for a quiet one.
@@ -30,8 +30,9 @@ enum ConnectionLog {
         return Data(tail[tail.index(after: newline)...])
     }
 
-    static func record(agent: String, event: String, detail: String) {
-        let entry = Data(line(agent: agent, event: event, detail: detail).utf8)
+    /// `room`: the room (conversation) ID the line is about, written as `room=<id>`.
+    static func record(agent: String, event: String, room: String? = nil, detail: String) {
+        let entry = Data(line(agent: agent, event: event, room: room, detail: detail).utf8)
         lock.lock(); defer { lock.unlock() }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -98,13 +99,15 @@ struct ConnectionHistoryCard: View {
                     Button("Refresh") { reload() }
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([ConnectionLog.url]) }.disabled(!FileManager.default.fileExists(atPath: ConnectionLog.url.path))
                     Spacer()
-                    Text("Times, reasons and codes only. No messages or passwords.").font(.caption2).foregroundStyle(.secondary)
+                    Text("Times, rooms, reasons, codes and fixed error categories only. No messages, provider output or passwords.").font(.system(size: 12.5)).foregroundStyle(.secondary)
                 }.padding(.top, 4)
             }.padding(.top, 6)
         } label: {
-            Label(agent == nil ? "Connection history" : "Connection history for \(names[agent!] ?? agent!)", systemImage: "waveform.path.ecg").font(.callout.weight(.medium))
+            Text(agent == nil ? "Connection history" : "Connection history for \(names[agent!] ?? agent!)").font(.system(size: 15, weight: .medium))
         }
-        .padding(12).background(SilkwireTheme.wash(0.025), in: RoundedRectangle(cornerRadius: 9))
+        .padding(.horizontal, 16).padding(.vertical, 13)
+        .background(SettingsInk.card, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(SettingsInk.line, lineWidth: 1))
         .onAppear(perform: reload)
         .onChange(of: agent) { _, _ in reload() }
         .onChange(of: expanded) { _, open in if open { reload() } }

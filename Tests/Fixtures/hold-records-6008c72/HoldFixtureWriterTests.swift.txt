@@ -1,0 +1,76 @@
+import Foundation
+import Darwin
+
+// Fixture writer for update-holds-1. Runs on revision 6008c72 (the build Jason has
+// installed) and uses ITS host coordinator, evidence and sweep code to write the hold
+// records the fixed build is tested against. Synthetic registry folders only, under
+// SILKWIRE_HOLD_FIXTURE_OUT; never the app's Host Ownership registry.
+@main struct HoldFixtureWriterTests {
+    static func check(_ value: Bool, _ label: String) {
+        guard value else { fatalError("FAIL: " + label) }
+        print("PASS: " + label)
+    }
+    static func directory(_ url: URL) throws -> URL {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return url
+    }
+    /// A worker launched suspended, observed by the host before it runs, as the Builder does.
+    static func spawnSuspended(_ path: String, _ args: [String]) throws -> pid_t {
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes); defer { posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_START_SUSPENDED))
+        let argv = ([path] + args).map { strdup($0) } + [nil]
+        defer { argv.forEach { free($0) } }
+        var pid: pid_t = 0
+        guard posix_spawn(&pid, path, nil, &attributes, argv, environ) == 0 else { throw CocoaError(.executableLoad) }
+        return pid
+    }
+
+    @MainActor static func main() async throws {
+        setbuf(stdout, nil)
+        guard let outPath = ProcessInfo.processInfo.environment["SILKWIRE_HOLD_FIXTURE_OUT"] else { fatalError("FAIL: set SILKWIRE_HOLD_FIXTURE_OUT") }
+        let out = URL(fileURLWithPath: outPath)
+        guard let boot = PhysicalWorkOwnership.currentBoot else { fatalError("FAIL: no boot identity") }
+        print("Writer revision 6008c72, boot \(boot.session)")
+
+        // 1. As on Nov 24: a teammate's private workspace, admitted through the host
+        //    coordinator, one sandboxed worker observed, finished with no exit proof.
+        let registry = try directory(out.appendingPathComponent("as-written"))
+        let conversation = UUID(), run = UUID()
+        let workspace = try directory(out.appendingPathComponent("workspaces/staging/\(conversation.uuidString.lowercased())/claude/\(run.uuidString)"))
+        let coordinator = HostExecutionCoordinator(directory: registry)
+        let operation = UUID()
+        let admission = try await coordinator.admit(operationID: operation, conversationID: conversation, kind: .foregroundBuild,
+            authorize: { .init(executionRoot: workspace, conflictRoot: workspace) }, mayOperate: { true }, wait: false)
+        admission.physicalEvidence.enableLocalTracking()
+        try admission.physicalEvidence.bind(workspaceID: run, jobID: nil)
+        _ = try admission.physicalEvidence.launchEnvironment([:], sandboxedPrivate: true)
+        let worker = try spawnSuspended("/bin/sleep", ["30"])
+        try admission.physicalEvidence.observeSuspended(pid: worker)
+        kill(worker, SIGCONT); kill(worker, SIGKILL)
+        var status: Int32 = 0; waitpid(worker, &status, 0)
+        do { try await coordinator.finish(admission, exit: .unconfirmed(reason: BackgroundJobExitVerification.unconfirmedReason)); check(false, "finish reports the missing proof") }
+        catch { check(true, "finish reports the missing proof") }
+        let record = try await coordinator.storage.snapshot().first { $0.operationID == operation }!
+        check(record.phase == .uncertain && record.holdsResources, "6008c72 leaves an uncertain private hold")
+        check(try PhysicalWorkOwnership(directory: registry, capacity: HostOwnershipStorage.capacity).bootStamp(operation) == boot.session, "6008c72 stamped it with the boot it was reserved in")
+
+        // 2. The same record with no boot stamp (as a pre-stamp build saved it), then seen by
+        //    6008c72's own sweep after a restart into boot B: the stamp is now written after the
+        //    restart, about a worker from before it.
+        let restamped = try directory(out.appendingPathComponent("restamped-after-restart"))
+        for name in try FileManager.default.contentsOfDirectory(atPath: registry.path) where name != "boot-stamps.json" {
+            try FileManager.default.copyItem(at: registry.appendingPathComponent(name), to: restamped.appendingPathComponent(name))
+        }
+        let bootB = PhysicalWorkOwnership.BootIdentity(session: "B0000000-0000-4000-8000-00000000000B")
+        let older = try PhysicalWorkOwnership(directory: restamped, capacity: HostOwnershipStorage.capacity)
+        check(try older.releaseHoldsFromEarlierBoots(bootB).isEmpty, "6008c72's sweep in boot B keeps the unstamped hold")
+        check(try older.bootStamp(operation) == bootB.session, "6008c72's sweep stamps it with boot B")
+
+        let summary: [String: String] = ["writerRevision": "6008c72", "writerBoot": boot.session, "restampBoot": bootB.session,
+                                          "operation": operation.uuidString, "attempt": record.executionAttemptID.uuidString,
+                                          "ownerPID": String(record.ownerPID), "workspace": workspace.path]
+        try JSONSerialization.data(withJSONObject: summary, options: [.prettyPrinted, .sortedKeys]).write(to: out.appendingPathComponent("fixture.json"))
+        print("HoldFixtureWriterTests: wrote \(out.path)")
+    }
+}

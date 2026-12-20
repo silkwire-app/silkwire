@@ -16,7 +16,7 @@ import Foundation
         // Private by default
         var p = UserProfile()
         check(!p.shareIntroduction && !p.shareStory && !p.shareKnowledge && !p.shareWorkingTogether && !p.shareRhythm, "every section starts private")
-        p.preferredName = "Jason"; p.about = "Founder of Silkwire."; p.background = "Army satellite communications."; p.timezone = "America/Chicago"
+        p.preferredName = "Avery"; p.about = "Example interests."; p.background = "Example technical background."; p.timezone = "America/Chicago"
         check(!p.hasSharedContent && p.markdown().isEmpty, "filled but unshared profile produces no USER.md text")
         let legacy = try! JSONDecoder().decode(UserProfile.self, from: Data("{\"preferredName\":\"Old\"}".utf8))
         check(legacy.preferredName == "Old" && !legacy.shareIntroduction, "older files missing share flags decode as private")
@@ -24,12 +24,12 @@ import Foundation
         // Unshared name never leaks
         p.shareStory = true
         let storyOnly = p.markdown()
-        check(storyOnly.contains("Army satellite"), "a shared section is included")
-        check(!storyOnly.contains("Jason"), "the name is not sent when the introduction is unshared")
+        check(storyOnly.contains("Example technical background."), "a shared section is included")
+        check(!storyOnly.contains("Avery"), "the name is not sent when the introduction is unshared")
         check(storyOnly.contains("What the user chose"), "the header uses a neutral label instead")
         check(!storyOnly.contains("America/Chicago"), "an unshared section is not sent")
         p.shareIntroduction = true
-        check(p.markdown().contains("What Jason chose") && p.markdown().contains("**Preferred name:** Jason"), "the name appears once the introduction is shared")
+        check(p.markdown().contains("What Avery chose") && p.markdown().contains("**Preferred name:** Avery"), "the name appears once the introduction is shared")
         check(p.markdown().contains("never grants"), "USER.md says it never grants permission")
 
         // Per-Project: nothing reaches a Project that wasn't chosen
@@ -37,7 +37,7 @@ import Foundation
         check(!AgentBriefing.currentContext(project: projectA).contains("ABOUT THE USER"), "no Project receives the profile until chosen")
         check(!AgentBriefing.currentContext(project: nil).contains("ABOUT THE USER"), "a room without a Project never receives it")
         try! AgentBriefing.setShared(true, project: projectA)
-        check(AgentBriefing.currentContext(project: projectA).contains("Army satellite"), "the chosen Project receives the shared sections")
+        check(AgentBriefing.currentContext(project: projectA).contains("Example technical background."), "the chosen Project receives the shared sections")
         check(!AgentBriefing.currentContext(project: projectB).contains("ABOUT THE USER"), "other Projects still receive nothing")
         try! AgentBriefing.setShared(false, project: projectA)
         check(!AgentBriefing.currentContext(project: projectA).contains("ABOUT THE USER"), "turning a Project off stops sharing at once")
@@ -50,12 +50,12 @@ import Foundation
         check(!FileManager.default.fileExists(atPath: AgentBriefing.userURL.path), "USER.md is deleted when nothing is shared")
         check(!AgentBriefing.currentContext(project: projectA).contains("ABOUT THE USER"), "revoked sharing reaches no one")
         try! Data(p.markdown().utf8).write(to: AgentBriefing.userURL)
-        check(!AgentBriefing.currentContext(project: projectA).contains("Army satellite"), "a stale USER.md file is never sent")
+        check(!AgentBriefing.currentContext(project: projectA).contains("Example technical background."), "a stale USER.md file is never sent")
         try? FileManager.default.removeItem(at: AgentBriefing.userURL)
 
         // A failed save fails closed
         try! AgentBriefing.save(p)
-        check(AgentBriefing.currentContext(project: projectA).contains("Army satellite"), "sharing restored after a good save")
+        check(AgentBriefing.currentContext(project: projectA).contains("Example technical background."), "sharing restored after a good save")
         try! FileManager.default.removeItem(at: AgentBriefing.profileURL)
         try! FileManager.default.createDirectory(at: AgentBriefing.profileURL, withIntermediateDirectories: true)
         var failed = false
@@ -135,7 +135,7 @@ import Foundation
         // Web parity
         check(UserProfile.groups.map(\.title) == ["Your introduction", "Your story", "What you know", "Working together", "Your rhythm"], "same sections as the web page")
         check(UserProfile.groups.flatMap(\.fields).count == 13, "same 13 fields as the web page")
-        check(p.totalCharacters == "Jason".count + "Founder of Silkwire.".count + "Army satellite communications.".count + "America/Chicago".count, "total counts every field")
+        check(p.totalCharacters == "Avery".count + "Example interests.".count + "Example technical background.".count + "America/Chicago".count, "total counts every field")
 
         // Emoji-heavy profiles: counted like the web page and never shortened when within limits
         var emoji = UserProfile(); emoji.shareIntroduction = true; emoji.shareStory = true; emoji.shareKnowledge = true; emoji.shareWorkingTogether = true; emoji.shareRhythm = true
@@ -155,12 +155,14 @@ import Foundation
 
         // Team brief + provenance
         let brief = AgentBriefing.defaultBrief
-        check(brief.contains("Read your teammates' replies") && brief.contains("PASS"), "the team brief carries the read-teammates-first rule")
-        check(brief.contains("NEW folder") && brief.contains("Always ask Jason first"), "the team brief carries the build-folder rule and ask-first list")
+        // First-day tidy: the rule applies when other teammates are in the conversation, so a
+        // new user's one-on-one isn't told about a team that isn't there.
+        check(brief.contains("When other teammates are in the conversation: read their replies") && brief.contains("PASS"), "the team brief carries the read-teammates-first rule")
+        check(brief.contains("NEW folder") && brief.contains("Always ask the user first"), "the team brief carries the build-folder rule and ask-first list")
         let context = AgentBriefing.compose(userMarkdown: p.markdown(), brief: brief)
         check(context.hasPrefix("TEAM BRIEF"), "agents read the team brief first")
-        check(context.contains("not yet edited by Jason"), "the default brief is labeled as an agent draft")
-        check(AgentBriefing.compose(userMarkdown: nil, brief: brief + "\n- Jason's own rule.").contains("edited on this Mac"), "an edited brief is labeled as edited")
+        check(context.contains("not yet edited by the user"), "the default brief is labeled as an agent draft")
+        check(AgentBriefing.compose(userMarkdown: nil, brief: brief + "\n- Avery's own rule.").contains("edited on this Mac"), "an edited brief is labeled as edited")
         check(context.contains("ABOUT THE USER") && context.contains("never permission"), "agents read USER.md as context, never permission")
         check(AgentBriefing.compose(userMarkdown: nil, brief: String(repeating: "x", count: 50_000)).utf16.count < 9_000, "an oversized brief is clipped")
 

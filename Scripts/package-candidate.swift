@@ -22,7 +22,7 @@ do {
     try files.copyItem(at: candidate, to: resources.appendingPathComponent("Silkwire Staging.app"))
     let cache = output.appendingPathComponent("ModuleCache"); try files.createDirectory(at: cache, withIntermediateDirectories: true)
     // Both installers run only through the app's exclusive host lane.
-    let laneSources = ["StagingInstallLane", "StagingInstallWorkload", "HostExecutionCoordinator", "PhysicalWorkOwnership", "HostLocalExecutionEvidence", "HostPrivateExecutionCleanup"].map { root.appendingPathComponent("Sources/Silkwire/\($0).swift").path }
+    let laneSources = ["StagingFirstLaunch", "StagingInstallLane", "StagingUpdateProgress", "StagingUpdateHolds", "StagingInstallWorkload", "HostExecutionCoordinator", "PhysicalWorkOwnership", "HostLocalExecutionEvidence", "HostPrivateExecutionCleanup"].map { root.appendingPathComponent("Sources/Silkwire/\($0).swift").path }
     let executable = macos.appendingPathComponent("TryThisBuild")
     _ = try run(["/usr/bin/xcrun", "swiftc", "-O", "-parse-as-library", "-module-cache-path", cache.path, root.appendingPathComponent("Sources/Silkwire/StagingInstaller.swift").path] + laneSources + [root.appendingPathComponent("Tools/TryThisBuildMain.swift").path, "-o", executable.path])
     let helpers = launcher.appendingPathComponent("Contents/Helpers")

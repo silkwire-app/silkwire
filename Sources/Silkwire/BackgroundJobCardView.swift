@@ -8,6 +8,8 @@ struct BackgroundJobCardView: View {
     var stop: () -> Void
     var release: () -> Void
     var hide: () -> Void
+    /// Nil while this job can't be retried (BackgroundJobRule.retryProblem).
+    var retry: (() -> Void)? = nil
     var reduceMotion: Bool = false
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     var body: some View {
@@ -24,6 +26,7 @@ struct BackgroundJobCardView: View {
                     }
                 }
                 if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled) }
+                if let note = card.retryNote { Text(note).font(.caption).foregroundStyle(.orange).lineLimit(3).textSelection(.enabled) }
                 if let hold = card.physicalHold { Text("May still be running · " + hold).font(.caption).foregroundStyle(.orange).lineLimit(3).textSelection(.enabled) }
                 if let note = card.releaseNote { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled) }
                 if let error = card.stopError { Text(error).font(.caption).foregroundStyle(.orange).lineLimit(2) }
@@ -36,6 +39,7 @@ struct BackgroundJobCardView: View {
                 Button(card.releasing ? "Checking…" : "Release", action: release).buttonStyle(SoftAccentButtonStyle(small: true)).tint(.purple).disabled(!card.mayRelease)
                     .help("Ask the work host to verify that this work really ended. If it can't prove that, the slot stays held and the card says why.")
             } else if card.isEnded && !card.holdsWorkspace {
+                if let retry { BackgroundJobRetryButton(title: card.title, action: retry) }
                 Button("Hide", action: hide).buttonStyle(.borderless).font(.caption).help("Hide this card. Any result stays in the conversation.")
             }
         }
@@ -44,7 +48,7 @@ struct BackgroundJobCardView: View {
     }
     private var detail: String? {
         // The command bridge's plain refusal says more than the host's generic review note.
-        let line = card.isEnded ? (card.refusal ?? card.note) : card.phase == .queued ? (card.waiting ?? card.progress) : card.progress
+        let line = card.isEnded ? (card.turnNote ?? card.refusal ?? card.note) : card.phase == .queued ? (card.waiting ?? card.progress) : card.progress
         return line.isEmpty ? nil : line
     }
     private var attention: Bool { [.failed, .needsReview, .notAccepted, .unknown].contains(card.phase) && !(card.phase == .failed && card.stopRequested) }
@@ -69,7 +73,7 @@ struct BackgroundJobStrip: View {
         if !cards.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(cards.suffix(4)) { card in
-                    BackgroundJobCardView(card: card, stop: { store.stopBackgroundJob(card.id) }, release: { store.releaseBackgroundJob(card.id) }, hide: { store.hideBackgroundJob(card.id) }, reduceMotion: store.preferences.reduceMotion)
+                    BackgroundJobCardView(card: card, stop: { store.stopBackgroundJob(card.id) }, release: { store.releaseBackgroundJob(card.id) }, hide: { store.hideBackgroundJob(card.id) }, retry: BackgroundJobRule.retryProblem(card, in: store.conversation) == nil ? { [room = store.conversation.id] in store.retryBackgroundJob(card.id, in: room) } : nil, reduceMotion: store.preferences.reduceMotion)
                 }
                 if cards.count > 4 { Text("\(cards.count - 4) earlier job\(cards.count == 5 ? "" : "s") not shown").font(.caption).foregroundStyle(.secondary) }
             }
@@ -87,11 +91,12 @@ extension BackgroundJobCard {
 
 /// Plain words for a job that hasn't ended. Only what the host reported; never a guessed percentage.
 enum BackgroundJobWords {
+    /// What a teammate with a job queued or running is doing, read from the job's own record.
+    static let waiting = "Waiting for build"
     static func status(_ card: BackgroundJobCard) -> String {
         switch card.phase {
-        case .submitting, .queued: return "Waiting to start"
         case .stopping: return "Stopping"
-        default: return "Working in the background"
+        default: return waiting
         }
     }
     /// One line for the conversation header: who and what, or how many, with the longest elapsed time.
@@ -99,7 +104,7 @@ enum BackgroundJobWords {
         let longest = ComputerTaskRow.elapsed(cards.map { $0.elapsed(at: date) }.max() ?? 0)
         if cards.count == 1, let card = cards.first {
             let who = "\(names[card.agent] ?? card.agent) · \(card.title)"
-            return card.isLive ? "\(who) · \(longest)" : "\(who) · \(status(card)) · \(longest)"
+            return "\(who) · \(status(card)) · \(longest)"
         }
         let running = cards.filter(\.isLive).count, waiting = cards.count - running
         let counts: String

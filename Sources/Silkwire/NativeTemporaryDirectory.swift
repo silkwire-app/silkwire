@@ -17,6 +17,10 @@ enum NativeTemporaryDirectory {
     }
     static func createWorkspace() throws -> URL {
         let parent: URL
+        #if SILKWIRE_TEST_HARNESS
+        // Test builds: inside this process's synthetic root (TestIsolation), or STOP.
+        parent = TestIsolation.place(.temporary)
+        #else
         if NativeSandboxState.isSandboxed {
             // Nested native tests inherit the host's private scratch leaf. A new
             // sibling under /private/tmp is correctly denied by that host profile.
@@ -29,6 +33,7 @@ enum NativeTemporaryDirectory {
             }) else { throw nativeFailure("Nested workspace requires a private OS temporary directory from its host.") }
             parent = candidate
         } else { parent = try systemParent() }
+        #endif
         var template = Array(parent.appendingPathComponent("Silkwire-Workspace-XXXXXX").path.utf8CString)
         guard let path = mkdtemp(&template) else { throw nativeFailure("Cannot create private workspace temporary storage (errno \(errno)).") }
         return URL(fileURLWithPath: String(cString: path), isDirectory: true)

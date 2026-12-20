@@ -1,7 +1,7 @@
 import Foundation
 
 /// The dedicated `silkwire-agents` SSH key and the connection status Silkwire shows
-/// in Settings → Agents → Connections. The key is Silkwire's own, kept in the Staging
+/// in Settings → Permissions → Connections. The key is Silkwire's own, kept in the Staging
 /// library, separate from Jason's personal keys so he can revoke it without losing his
 /// own access. Silkwire never adds it to a server; it hands Jason the exact steps.
 struct AgentSSHKey: Equatable {
@@ -64,7 +64,7 @@ enum AgentConnections {
     /// Plain-English steps for Jason to authorize the key on his server. Silkwire does not run these.
     static func setupSteps(_ key: AgentSSHKey, host: String = "your-server", user: String = "your-user") -> String {
         """
-        Add this key to the Hostinger VPS yourself (Silkwire will not change the server):
+        Add this key to your server yourself (Silkwire will not change the server):
 
         1. The agents' public key (safe to share):
            \(key.publicKey)

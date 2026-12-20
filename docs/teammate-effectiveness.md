@@ -72,12 +72,13 @@ file and line (the library keeps `-O`).
    signature. Provenance: a build's `SilkwireSourceDigest` (new in `build.swift`) is
    matched to a finished workspace's committed head. *Back Up and Install* (with a
    confirmation dialog) refuses an open Staging app, an unsigned candidate, or one that
-   changed since review; moves the installed app to
-   `/Applications/Silkwire Staging Backups/`, copies, verifies bytes, restores on
-   failure, and saves a receipt.
+   changed since review; moves the installed app to `~/Applications/Silkwire Staging
+   Backups/`, copies, verifies bytes, restores on failure, and saves a receipt.
    *Restore…* copies a backup back and keeps what it replaces. Agents have no path to it.
 3. **Web inspection.** `<<INSPECT_WEB {"url","viewport","steps"}>>` for
-   `staging.silkwire.si` and `staging.silkwire.app` (https only). Ephemeral WKWebView
+   only for explicitly saved approved sites (https only). Missing legacy site lists
+   fail closed to empty; explicit lists are preserved. Synthetic tests use example
+   domains rather than bundled production addresses. Ephemeral WKWebView
    session; main-frame navigation limited to approved hosts; GET only; form submits,
    non-GET fetch/XHR, beacons, WebSockets and all workers (dedicated, shared,
    service) blocked and reported. Steps: click,

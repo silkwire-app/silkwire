@@ -179,6 +179,7 @@ import Foundation
         // adapter's own private identity may be resumed, never a chat identity.
         let transport = factory(scope.agentID, sessionID.uuidString.lowercased())
         guard transport.identity == nil else { throw nativeFailure("Background work requires a fresh, unconnected provider transport.") }
+        (transport as? NativeClaudeTransport)?.setDiagnosticRoom(scope.conversationID)
         let response = Response()
         run.transport = transport; run.response = response; run.connecting = true; run.submitted = false; run.stopTask = nil
         transport.eventHandler = { [weak self, weak run, weak response] event in
@@ -212,6 +213,8 @@ import Foundation
         return text
     }
     private func receive(_ event: NativeAgentEvent, run: Active, response: Response) {
+        // A background session runs one request at a time; its tagged events are that request's.
+        if case .attributed(_, let inner) = event { receive(inner, run: run, response: response); return }
         // Terminal ownership evidence must still arrive after cancellation. It
         // cannot publish text or revive execution, but an interrupt request's
         // acknowledgement alone is not proof the native provider is idle.
@@ -220,7 +223,7 @@ import Foundation
         guard current(run) else { cancel(run); return }
         guard response.result == nil else { return }
         switch event {
-        case .delta, .replace, .finished:
+        case .delta, .replace, .finished, .providerFailure:
             guard run.submitted else {
                 response.finish(.failure(nativeFailure("Unexpected background reply before dispatch; nothing was replayed.")))
                 cancel(run); return
@@ -241,13 +244,17 @@ import Foundation
         case .finished(let status, _):
             if status == "completed" { response.finish(.success(response.text)) }
             else { response.finish(.failure(nativeFailure("Background provider ended with \(status); host reconciliation is required."))) }
+        case .providerFailure(let failure):
+            response.confirmIdle()
+            if failure.removePartial { response.text = "" }
+            response.finish(.failure(failure))
         case .disconnected:
             response.finish(.failure(nativeFailure("Background provider disconnected; its outcome is unconfirmed.")))
             cancel(run)
         case .recovery:
             response.finish(.failure(nativeFailure("Background recovery needs independent host reconciliation; nothing was replayed.")))
             cancel(run)
-        case .identity, .activity: break // Not authority or a terminal result.
+        case .identity, .activity, .attributed: break // Not authority or a terminal result.
         }
     }
     private func cancel(_ run: Active) {

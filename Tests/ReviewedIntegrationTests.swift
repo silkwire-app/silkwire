@@ -20,7 +20,7 @@ import Foundation
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("# Original\n".utf8).write(to: source.appendingPathComponent("README.md"))
         try Data("notes\n".utf8).write(to: source.appendingPathComponent("notes.txt"))
-        for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "commit", "-m", "Synthetic source"]] {
+        for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-m", "Synthetic source"]] {
             guard try await git(args, source).exitCode == 0 else { throw nativeFailure("Cannot prepare synthetic Git source") }
         }
         let sourceHead = try await git(["rev-parse", "HEAD"], source).stdout

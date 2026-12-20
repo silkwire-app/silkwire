@@ -51,13 +51,13 @@ import Darwin
             }
         }
         func marker(_ args: [String: Any]) throws -> String { "<<WORK_PROJECT " + (try nativeJSON(args)) + ">>" }
-        let stage = try NativeTemporaryDirectory.canonical(FileManager.default.temporaryDirectory).appendingPathComponent("silkwire-trusted-room-" + UUID().uuidString)
+        let stage = try NativeTemporaryDirectory.canonical(TestIsolation.place(.temporary)).appendingPathComponent("silkwire-trusted-room-" + UUID().uuidString)
         let source = stage.appendingPathComponent("Sources/repo")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("# Synthetic trusted room\n".utf8).write(to: source.appendingPathComponent("README.md"))
         try Data(".cache/\nprogram\nchild.pid\n".utf8).write(to: source.appendingPathComponent(".gitignore"))
         let environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
-        for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "commit", "-m", "Synthetic room source"]] {
+        for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-m", "Synthetic room source"]] {
             let result = try await NativeProcess.run(executable: "/usr/bin/git", arguments: args, directory: source, environment: environment)
             guard result.exitCode == 0 else { throw nativeFailure("Cannot prepare synthetic Git source") }
         }
