@@ -36,6 +36,43 @@ func readSnapshot(_ url: URL) throws -> Data {
     let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
     return try handle.readToEnd() ?? Data()
 }
+/// Compile the storage-only reader from this script's own source tree, never from the
+/// source library or its repository. The temporary helper shares the app's authority,
+/// read-only SQLite transaction and media restoration rather than reimplementing them.
+final class SnapshotReader {
+    let temporary: URL
+    let executable: URL
+    init() throws {
+        var template = Array(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("Silkwire-SnapshotReader-XXXXXX").path.utf8CString)
+        guard let path = mkdtemp(&template) else { throw failure("Cannot create private snapshot helper storage.") }
+        temporary = URL(fileURLWithPath: String(cString: path)); executable = temporary.appendingPathComponent("snapshot-reader")
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let core = source.appendingPathComponent("Sources/Silkwire")
+        let compiler = Process(); compiler.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        compiler.arguments = ["swiftc", "-swift-version", "5", "-parse-as-library", "-module-cache-path", temporary.appendingPathComponent("ModuleCache").path]
+            + ["LibraryDatabase.swift", "DraftAttachmentStorage.swift", "LibrarySnapshot.swift"].map { core.appendingPathComponent($0).path }
+            + [source.appendingPathComponent("Tools/LibrarySnapshotMain.swift").path, "-o", executable.path]
+        compiler.standardOutput = FileHandle.standardError
+        do {
+            try compiler.run(); compiler.waitUntilExit()
+            guard compiler.terminationStatus == 0 else { throw failure("Cannot build the local read-only snapshot helper.") }
+        } catch { try? files.removeItem(at: temporary); throw error }
+    }
+    deinit { try? files.removeItem(at: temporary) }
+    func read(_ library: URL) throws -> (data: Data, kind: String, sha256: String) {
+        let name = UUID().uuidString
+        let output = temporary.appendingPathComponent(name + ".json"), receipt = temporary.appendingPathComponent(name + "-receipt.json")
+        let job = Process(); job.executableURL = executable; job.arguments = [library.path, output.path, receipt.path]
+        job.standardOutput = FileHandle.nullDevice
+        try job.run(); job.waitUntilExit()
+        guard job.terminationStatus == 0,
+              let metadata = try JSONSerialization.jsonObject(with: Data(contentsOf: receipt)) as? [String: String],
+              let kind = metadata["sourceKind"], let hash = metadata["sourceSHA256"] else {
+            throw failure("Source library snapshot failed; no older backup was substituted.")
+        }
+        return (try Data(contentsOf: output), kind, hash)
+    }
+}
 func git(_ arguments: [String], at directory: URL) throws -> String {
     let job = Process(), out = Pipe(), err = Pipe()
     job.executableURL = URL(fileURLWithPath: "/usr/bin/git")
@@ -83,9 +120,12 @@ do {
           [library, repository, originalSource].allSatisfy({ !contains($0, destination) && !contains(destination, $0) }) else {
         throw failure("Destination must be new and separate from the source library and repositories. Nothing overwritten.")
     }
-    let sourceFile = library.appendingPathComponent("workspace.json")
-    let snapshot = try readSnapshot(sourceFile)
-    let snapshotHash = sha(snapshot)
+    let reader = try SnapshotReader()
+    let selected = try reader.read(library)
+    let snapshot = selected.data
+    let snapshotHash = selected.sha256
+    receipt["sourceKind"] = selected.kind
+    receipt["snapshotDataSHA256"] = sha(snapshot)
     guard var workspace = try JSONSerialization.jsonObject(with: snapshot) as? [String: Any],
           let version = workspace["version"] as? Int, (1...5).contains(version),
           var conversations = workspace["conversations"] as? [[String: Any]], !conversations.isEmpty,
@@ -177,12 +217,12 @@ do {
     let importedReadback = try readSnapshot(destination.appendingPathComponent("workspace.json"))
     guard sha(importedReadback) == sha(imported) else { throw failure("Imported workspace verification failed.") }
     receipt["importedSHA256"] = sha(importedReadback)
-    receipt["snapshotSHA256AfterImport"] = sha(snapshot)
+    receipt["snapshotSHA256AfterImport"] = snapshotHash
     // This is observation, not a requirement: the real app may legitimately
     // save newer work while we seed its point-in-time Staging copy.
-    if let currentSource = try? readSnapshot(sourceFile) {
-        receipt["sourceObservedAfterSHA256"] = sha(currentSource)
-        receipt["sourceChangedDuringImport"] = sha(currentSource) != snapshotHash
+    if let currentSource = try? reader.read(library) {
+        receipt["sourceObservedAfterSHA256"] = currentSource.sha256
+        receipt["sourceChangedDuringImport"] = currentSource.kind != selected.kind || currentSource.sha256 != snapshotHash
     }
     receipt["newGrantCount"] = matchingProjectIndices.count
     receipt["status"] = "complete"

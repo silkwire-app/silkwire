@@ -31,7 +31,7 @@ import Foundation
         check(again.publicKey == key.publicKey, "create is idempotent; an existing key is kept")
 
         // The setup steps show the public key and never read the private key out.
-        let steps = AgentConnections.setupSteps(key, host: "vps.example", user: "deploy")
+        let steps = AgentConnections.setupSteps(key, host: "server.example", user: "deploy")
         let privateKeyText = try String(contentsOfFile: key.privateKeyPath, encoding: .utf8)
         check(steps.contains(key.publicKey) && steps.contains("authorized_keys") && steps.contains("ssh -i"), "the steps show the public key and how to authorize it")
         check(!steps.contains("PRIVATE KEY") && !steps.contains(privateKeyText), "the steps never include the private key")

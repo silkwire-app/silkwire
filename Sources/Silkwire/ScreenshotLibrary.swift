@@ -27,11 +27,13 @@ enum ScreenshotLibrary {
     /// The message keeps its own copy for now; dropping inline images comes with the migration.
     static func file(_ attachments: [Attachment], appDirectory: URL, projectID: UUID?, conversationID: UUID, messageID: UUID) {
         guard let projectID else { return }
-        let pngs = attachments.filter { $0.mimeType == "image/png" }.map { ($0.id, $0.name, $0.data) }
+        let pngs = attachments.filter { $0.mimeType == "image/png" }
         guard !pngs.isEmpty, let store = store(for: appDirectory) else { return }
         Task.detached(priority: .utility) {
-            for (id, name, data) in pngs {
-                _ = try? await store.savePNG(data, projectID: projectID, conversationID: conversationID, messageID: messageID, attachmentID: id, name: name)
+            // Bytes are read here, off the main thread, one picture at a time (pictures-lazy-1).
+            for attachment in pngs {
+                guard let data = try? attachment.readData() else { continue }
+                _ = try? await store.savePNG(data, projectID: projectID, conversationID: conversationID, messageID: messageID, attachmentID: attachment.id, name: attachment.name)
             }
         }
     }

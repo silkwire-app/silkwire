@@ -90,7 +90,7 @@ import Foundation
         // Jason's skitter range.
         check(AriSidebar.skitterCadence == 0.6 && AriSidebar.fastestSkitterCadence == 0.3, "skitter is 0.60 s a stride at her slowest, 0.30 at her fastest")
         let app = (try? String(contentsOfFile: "Sources/Silkwire/SilkwireApp.swift", encoding: .utf8)) ?? ""
-        check(app.contains("AriWalkingMark(behavior: .intro(strides: AriSidebar.introStrides), skitterCadence: AriSidebar.skitterCadence, reduceMotion: store.preferences.reduceMotion)"), "the sidebar shows walking Ari with the longer opening walk and honours the app's Reduce Motion setting")
+        check(app.contains("AriOnDivider(lineY: sidebarDividerY, reduceMotion: store.preferences.reduceMotion)") && !app.contains("AriWalkingMark("), "the sidebar shows Ari on the divider (walking along it since fix 2, still under Reduce Motion), not the walking mark with its wordmark (sidebar fix 1, Dec 3); her walk, Reduce Motion and timing are still checked here on the mark itself")
         check(AriSidebar.introDelay >= 1 && AriSidebar.introStrides * 1.15 >= 7, "Jason: she starts a little later and walks long enough to be noticed")
         let mark = (try? String(contentsOfFile: "Sources/Silkwire/AriWalkingMark.swift", encoding: .utf8)) ?? ""
         check(mark.contains("TimelineView(.animation(minimumInterval: nil, paused: !animating))"), "her animation clock is paused whenever she is still")

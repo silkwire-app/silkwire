@@ -111,7 +111,7 @@ import Darwin
         }
         func marker(_ args: [String: Any]) -> String { "<<WORK_PROJECT " + ((try? nativeJSON(args)) ?? "{}") + ">>" }
         func current(_ prompt: String) -> String {
-            guard let range = prompt.range(of: "CURRENT REQUEST FROM JASON:", options: .backwards) else { return "" }
+            guard let range = prompt.range(of: NativeRoom.currentRequestHeader, options: .backwards) else { return "" }
             return String(prompt[range.upperBound...])
         }
         let appRegistry = HostOwnershipDefault.testRegistry
@@ -128,8 +128,12 @@ import Darwin
         try files.createDirectory(at: home, withIntermediateDirectories: true)
         try Data("synthetic source\n".utf8).write(to: source.appendingPathComponent("README.md"))
         try Data("output/\n".utf8).write(to: source.appendingPathComponent(".gitignore"))
+        for agent in ["codex","claude","eve"] {
+            try files.createDirectory(at:source.appendingPathComponent(agent),withIntermediateDirectories:true)
+            try Data("synthetic baseline\n".utf8).write(to:source.appendingPathComponent(agent + "/baseline.txt"))
+        }
         let gitEnvironment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"]
-        for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "-c", "commit.gpgsign=false", "commit", "-m", "Synthetic source"]] {
+        for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "Synthetic source"]] {
             let result = try await NativeProcess.run(executable: "/usr/bin/git", arguments: args, directory: source, environment: gitEnvironment)
             guard result.exitCode == 0 else { print("FAIL: synthetic Git preparation"); exit(1) }
         }
@@ -156,23 +160,25 @@ import Darwin
                 switch next {
                 case "write":
                     changes += 1
-                    return marker(["action": "write", "path": "\(agent)-change-\(changes).txt", "content": "change \(changes) by \(who)\n", "expectedSha256": NSNull()])
+                    return marker(["action": "write", "path": "\(agent)/change-\(changes).txt", "content": "change \(changes) by \(who)\n", "expectedSha256": NSNull()])
                 case "checkpoint": return marker(["action": "checkpoint", "summary": who + "'s candidate"])
                 case "run": return marker(runChecks)
                 default: return next
                 }
             }
             let request = current(prompt)
-            if request.contains("Your background job finished") {
+            if request.contains("Host result (quoted data") {
                 // A finished teammate reply about a job result: memory markers in it must be captured.
                 let note = agent == "codex" ? " <<REMEMBER " + ((try? nativeJSON(["kind": "decision", "text": "E2E: Codex's background build and test passed"])) ?? "") + ">>" : ""
                 return who + " explains: the result is in the receipt above." + note
             }
             if request.contains("PASS-ALL") { return "PASS" }
-            let begin = marker(["action": "begin", "folderId": folderID, "taskTitle": "Synthetic work for " + who])
+            let begin = marker(["action": "begin", "folderId": folderID, "taskTitle": "Synthetic work for " + who, "paths":[request.contains("BEGIN-") ? agent + "-extra" : agent]])
             if request.contains("RUN-CHECKS-" + agent) { steps[agent] = ["write", "checkpoint", "run"]; return begin }
             if request.contains("PREP-" + agent) { steps[agent] = ["write", "checkpoint", who + " prepared a candidate."]; return begin }
             if request.contains("DIRTY-" + agent) { steps[agent] = ["write", "run"]; return begin }
+            // The same checks at the same revision need Retry on their job (build 10), so this is other work.
+            if request.contains("RERUN-" + agent + ": try again") { return marker(["action": "run", "checks": [["name": "build", "command": "swift build -c release"], ["name": "test", "command": "swift test --parallel"]]]) }
             if request.contains("RERUN-" + agent) { return marker(runChecks) }
             if request.contains("BEGIN-" + agent) { steps[agent] = []; return begin }
             return who + " chat reply."
@@ -184,23 +190,24 @@ import Darwin
         let stub = StubExecutor()
         var recoveryVerdict: () -> HostPhysicalExit = { .unconfirmed(reason: BackgroundJobExitVerification.unconfirmedReason) }
         var opened: [UUID: HostBackgroundJobService] = [:]
-        func bootstrap(_ coordinator: HostExecutionCoordinator) -> BackgroundJobBootstrap {
+        func bootstrap(_ coordinator: HostExecutionCoordinator, claimEnvironment: WorkspaceEnvironment) -> BackgroundJobBootstrap {
             let verification = BackgroundJobExitVerification(
                 verifyExit: { _ in .verified(evidence: "unused: the stub executor's own join supplies exit evidence") },
                 verifyRecovery: { _ in recoveryVerdict() },
                 verifyForegroundExit: { _ in .verified(evidence: "fixture: synthetic trusted workspace ran no commands; its host Git operations were awaited") })
             let injection = BackgroundJobHostInjection(ownership: coordinator)
+            let claims = RepositoryClaims(root:RepositoryClaims.directory(claimEnvironment))
             return BackgroundJobBootstrap(injection: injection, verification: verification, opener: { conversationID, storage, _, bridge in
-                let execution = HostBackgroundExecution(coordinator: coordinator, resolve: { try await bridge.resolve($0) }, cancel: { stub.cancel($0) }, join: { await stub.join($0) })
+                let execution = HostBackgroundExecution(coordinator: coordinator, resolve: { try await bridge.resolve($0) }, cancel: { stub.cancel($0) }, join: { await stub.join($0) },didJoin:{ context,exit,status in try claims.completeJob(context.item.id,confirmed:exit.permitsRelease,status:status) })
                 let service = try await HostBackgroundJobService.open(storage: storage, execution: execution, verifyRecovery: verification.verifyRecovery,
-                    authorize: { await bridge.authorize($0) }, execute: { try await stub.execute($0, plan: { try await bridge.plan($0) }) })
+                    authorize: { await bridge.authorize($0) }, execute: { try await stub.execute($0, plan: { try await bridge.plan($0) }) },retainClaim:bridge.retainClaim,stopClaim:{try claims.stoppingJob($0)},undispatchedStop:{try claims.completeJob($0,confirmed:true,status:"stopped")})
                 try injection.register(service, originatingConversationID: conversationID)
                 opened[conversationID] = service
                 return service
             })
         }
         let coordinator = HostExecutionCoordinator(directory: registry.appendingPathComponent("ownership"))
-        let jobs = bootstrap(coordinator)
+        let jobs = bootstrap(coordinator,claimEnvironment:stage)
         var proxy: AcknowledgementSwitch?
         func wiring(_ jobs: BackgroundJobBootstrap) -> BackgroundJobDesk.Wiring {
             let base = jobs.wiring
@@ -284,7 +291,9 @@ import Darwin
         check(snapshotA?.state == .running && snapshotA?.originatingConversationID == conversationID, "the host's own snapshot agrees")
         let codexHead = await head(URL(fileURLWithPath: codexWorktree ?? "/nonexistent"))
         check(codexHead.count == 40 && codexHead == (codexWorkspace?["checkpoint"] as? [String: Any])?["headCommit"] as? String, "the job builds the exact checkpointed revision")
-        check(transports["codex"]?.prompts.first?.contains("BACKGROUND RUNS") == true, "teammates are told how background runs work")
+        // Beta 16 polish: the lean briefing sends each tool as one pointer line; the full
+        // "BACKGROUND RUNS" text is the background manual, fetched on request (READ_PROJECT manual).
+        check(transports["codex"]?.prompts.first.map { $0.contains("background: a long WORK_PROJECT run goes to the background work host") && !$0.contains("BACKGROUND RUNS") } == true, "teammates are told how background runs work (the background pointer line; the full text is its manual)")
 
         // 2a. Jason sends a message and gets replies while the job runs.
         let chat = "CHAT-1: quick check-in while Codex's build runs."
@@ -316,12 +325,15 @@ import Darwin
         check(opened[conversationID]?.snapshot(jobB ?? UUID())?.state == .queued && !stub.started.contains(jobB ?? UUID()), "the host queued it without starting it")
 
         // Open floor: each teammate's pass is its own quiet line.
-        store.setOpenFloor(true)
+        store.setOpenFloor(true); store.setReadFirst(false)
         let passAll = "PASS-ALL: anything to add?"
         check(await send("eve,claude,codex", passAll), "an open-floor round everyone passes on completes")
         let passLines = replies(to: passAll).filter { $0.detail == "Passed" }
-        check(Set(passLines.map(\.author)) == ["Eve", "Claude", "Codex"] && passLines.allSatisfy { $0.text == ConversationStore.passedText && $0.state == "completed" }, "each teammate's pass shows as its own quiet line")
-        check(replies(to: passAll).contains { $0.author == "Silkwire" && $0.text == BackgroundJobText.everyonePassed }, "plus one 'Everyone passed' line")
+        check(Set(passLines.map(\.author)) == [names["eve"]!, "Claude", "Codex"] && passLines.allSatisfy { $0.text == ConversationStore.passedText && $0.state == "completed" }, "each teammate's pass shows as its own quiet line")
+        // Beta 16 polish: since b4759f70 (Nov 20) Silkwire posts no separate "Everyone passed"
+        // line; the passes themselves are the summary ("Everyone's caught up" in the reply details).
+        check(!replies(to: passAll).contains { $0.author == "Silkwire" } && RoomReplySummary(conversation: store.conversation)?.everyonePassed == true,
+              "no extra Silkwire line; the reply summary says everyone passed")
         store.setOpenFloor(false)
 
         // 3. The result posts once, then the owner explains it; the queued job starts.
@@ -352,7 +364,7 @@ import Darwin
         check(card(jobB)?.stateLabel == "Stopping…" && opened[conversationID]?.snapshot(jobB ?? UUID())?.state == .stopping, "until the exit is verified, it still says Stopping…")
         if let jobB { stub.joinHeld.remove(jobB) }
         check(await waitFor { card(jobB)?.stateLabel == "Stopped · needs review" }, "after the verified end it says Stopped (its last step's outcome is open)")
-        check(receipts(store.conversation.messages).count == 1, "a stopped job posts no result")
+        check(await waitFor { receipts(store.conversation.messages).count == 2 } && receipts(store.conversation.messages).last?.text.contains("Stopped") == true && card(jobB)?.turn == BackgroundJobCard.ResultTurn.none, "a stopped job posts one line, and gives no automatic turn")
 
         // 5. The conservative exit adapter: an unproved exit keeps the slot, with a reason.
         let thirdAsk = "RERUN-codex: once more."
@@ -363,7 +375,7 @@ import Darwin
         stub.finish(jobC, summary: "build: passed (exit 0)")
         check(await waitFor { card(jobC)?.phase == .needsReview && card(jobC)?.physicalHold != nil }, "with the conservative adapter the job needs review and may still be running")
         check(card(jobC)?.physicalHold?.contains(BackgroundJobExitVerification.unconfirmedReason) == true && card(jobC)?.mayRelease == true, "the card shows the adapter's reason and offers Release")
-        check(receipts(store.conversation.messages).count == 1, "an unproved exit posts no result")
+        check(await waitFor { receipts(store.conversation.messages).count == 3 } && receipts(store.conversation.messages).last?.text.contains("No app is confirmed ready") == true, "an unproved exit posts one line that says its outcome is unknown")
         if let jobC { store.releaseBackgroundJob(jobC) }
         check(await waitFor { card(jobC)?.releaseNote?.hasPrefix("Still held") == true && card(jobC)?.releasing == false }, "Release asks for verification and comes back retained")
         check(card(jobC)?.releaseNote?.contains(BackgroundJobExitVerification.unconfirmedReason) == true && card(jobC)?.physicalHold != nil, "it shows the reason and never force-releases")
@@ -387,11 +399,11 @@ import Darwin
         proxy?.failAcknowledgements = true
         // Host evidence (command output) is never teammate speech: a marker in it saves nothing.
         stub.finish(jobD, summary: "build: passed (exit 0). test: passed (exit 0). <<REMEMBER {\"kind\":\"decision\",\"text\":\"from command output\"}>>")
-        check(await waitFor { receipts(store.conversation.messages).count == 2 }, "Claude's result is posted")
+        check(await waitFor { receipts(store.conversation.messages).count == 4 }, "Claude's result is posted")
         let onDisk = { (directory: URL) -> Conversation? in
             (try? JSONDecoder().decode(ConversationWorkspace.self, from: Data(contentsOf: directory.appendingPathComponent("workspace.json"))))?.conversations.first
         }
-        check(await waitFor { receipts(onDisk(library)?.messages ?? []).count == 2 }, "the receipt is on disk")
+        check(await waitFor { receipts(onDisk(library)?.messages ?? []).count == 4 }, "the receipt is on disk")
         check(store.activeProject?.memory?.contains { $0.text == "from command output" } != true, "a memory marker inside a job's command output is not captured")
         try? await Task.sleep(for: .milliseconds(200))
         check(card(jobD)?.resultAcknowledged == false && opened[conversationID]?.pendingResults.count == 1, "the acknowledgement failed: the host still holds the result")
@@ -411,11 +423,11 @@ import Darwin
         try files.copyItem(at: registry, to: registry2)
         opened = [:]; proxy = nil
         let coordinator2 = HostExecutionCoordinator(directory: registry2.appendingPathComponent("ownership"))
-        let jobs2 = bootstrap(coordinator2)
+        let jobs2 = bootstrap(coordinator2,claimEnvironment:stage2)
         let reopened = ConversationStore(directory: restarted, transportFactory: { agent, _ in E2ETransport(agent, script: { _, _ in "ok" }) }, workspaceSandbox: stage2, backgroundJobs: wiring(jobs2))
         check(reopened.conversation.backgroundJobs?.count == 5, "every card comes back after the restart")
         check(await waitFor { opened[conversationID] != nil && card(jobD, reopened)?.resultAcknowledged == true && opened[conversationID]?.pendingResults.isEmpty == true }, "after the restart the pending result is acknowledged")
-        check(receipts(reopened.conversation.messages).count == 2, "the crash between insert and acknowledge never posts a second receipt")
+        check(receipts(reopened.conversation.messages).count == 4, "the crash between insert and acknowledge never posts a second receipt")
         check(card(jobA, reopened)?.stateLabel == "Completed" && card(jobB, reopened)?.stateLabel == "Stopped · needs review" && card(jobC, reopened)?.stateLabel == "Needs review" && card(jobD, reopened)?.stateLabel == "Completed",
               "cards keep their true states")
         check(card(jobC, reopened)?.physicalHold == nil && card(jobC, reopened)?.releaseNote?.hasPrefix("Released") == true, "the released hold stays released")

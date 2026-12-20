@@ -27,7 +27,8 @@ import Foundation
         check((SiloLayout.pairWidth(available: 5000, preferred: 5000) ?? 0) <= SiloLayout.maximumPreferredSiloWidth, "silos never exceed the chosen maximum")
 
         let app = (try? String(contentsOfFile: "Sources/Silkwire/SilkwireApp.swift", encoding: .utf8)) ?? ""
-        check(app.contains("companion: split == nil || pairSplit != nil ? companion : nil"), "a page beside chat hides the second silo only when all three can't fit")
+        // Panels 1 (Nov 24): Alexandria opens as a drawer over the rooms, so no page hides a second room.
+        check(app.contains("let rooms = openSiloConversations") && !app.contains("readerBeside"), "every open room stays shown; no panel hides the second silo")
         check(app.contains("$0.id == id && !$0.archived"), "archived conversations never appear as a second silo")
         check(app.contains("guard store.selectConversation(id) else"), "switching to the second silo is refused while a reply is running")
         print("PASS: \(count) second-silo checks")

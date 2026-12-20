@@ -66,12 +66,16 @@ import Foundation
         check(HostNativeBuilderJobs.failureNote(["status": "failed", "message": String(repeating: "x", count: 5000)]).utf16.count <= 600, "failure note is bounded")
 
         let card = BackgroundJobCard(id: UUID(), agent: "codex", title: "Run test and build checks", originRequestID: "r", work: "{}", workspaceID: UUID(), phase: .needsReview)
-        let posted = BackgroundJobText.ended(card, note: note)
+        func line(_ note: String, stopped: Bool = false) -> String { var ended = card; ended.note = note; ended.stopRequested = stopped; return BackgroundJobText.ended(ended) }
+        let posted = line(note)
         check(posted.hasPrefix("**Codex · Run test and build checks · Didn't finish**") && posted.contains("not a git repository"), "room line names who, what, and why")
-        check(BackgroundJobText.ended(card, note: "  ").contains("No reason was recorded"), "room line never goes silent on a blank reason")
-        check(BackgroundJobText.isReportedFailure(note), "a recorded build failure is announced in the room")
-        check(!BackgroundJobText.isReportedFailure("Stopped by the host."), "a stop stays quiet (no room post)")
-        check(!BackgroundJobText.isReportedFailure("Step outcome needs host review; nothing was automatically replayed."), "an unproved exit stays quiet (no room post)")
+        check(line("Didn't finish").count > 40 && line("  ").contains("Outcome unknown"), "room line never goes silent on a blank reason")
+        // Every ending is announced, each as what it is (build-results-1).
+        check(line("Stopped by the host.", stopped: true).contains("· Stopped**"), "a stop says Stopped")
+        check(line("Step outcome needs host review; nothing was automatically replayed.").contains("Outcome unknown") && line("").contains("No app is confirmed ready"), "an unproved exit says its outcome is unknown")
+        let stalled: [String: Any] = ["status": "failed", "message": "Command did not pass (failed, exit 143). Later commands were not run.", "steps": [
+            ["kind": "command", "command": "swift Scripts/build.swift --staging", "status": "failed", "exitCode": 143, "timedOut": true, "timeoutSeconds": 900, "output": "Compiled Silkwire.\nPacking the source…\n"]]]
+        check(HostNativeBuilderJobs.failureNote(stalled).hasPrefix("Timed out after 15 minutes in the Command step (`swift Scripts/build.swift --staging`). Last output: Packing the source"), "a timeout says so, names the step, and shows where it was (" + HostNativeBuilderJobs.failureNote(stalled) + ")")
 
         print("\(checks - failures)/\(checks) checks passed")
         if failures > 0 { exit(1) }

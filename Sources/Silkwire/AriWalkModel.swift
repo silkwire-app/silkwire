@@ -14,7 +14,17 @@ import CoreGraphics
 // three segments keep their lengths. At amplitude 0 the pose is exactly the approved static mark.
 
 struct AriWalkModel {
-    enum Finish: String { case chrome, silver, graphite, black }
+    enum Finish: String {
+        case chrome, silver, graphite, black, grey, midnight
+        /// Beta 16 polish: Midnight's Ari, re-coloured for Phosphor (her violet becomes the theme's green).
+        case phosphor
+        /// Midnight's lighting (cylinder legs, soft rim, full opacity), which Phosphor's Ari shares.
+        var midnightLit: Bool { self == .midnight || self == .phosphor }
+    }
+
+    /// A shared choice for both sidebar renderers; Parchment is deliberately unchanged. Phosphor
+    /// gets its own Ari (Beta 16 polish); every other dark theme keeps Midnight's.
+    static func sidebarFinish(isDark: Bool, phosphor: Bool = false) -> Finish { isDark ? (phosphor ? .phosphor : .midnight) : .graphite }
 
     struct Gait {
         var duty = 0.62       // fraction of the cycle a foot is on the line (at least four feet are always down)
@@ -67,6 +77,11 @@ struct AriWalkModel {
     let light: Bool
     let legStops: [Stop]
     let ballStops: [Stop]
+    /// The front body. Grey darkens it a step sooner, so it looks round too.
+    let thoraxStops: [Stop]
+    /// Grey only: each leg's underside, with `legStops` lit along its top.
+    let legDarkStops: [Stop]?
+    let legLift: Double
     let rimAlpha: Double
     let top: Double
     let ground: Double
@@ -130,12 +145,15 @@ struct AriWalkModel {
         let ps = heading * .pi / 180
         fw = SIMD3(cos(ps), 0, sin(ps))
         lf = SIMD3(-sin(ps), 0, cos(ps))
-        let isLight = finish == .chrome || finish == .silver
+        let isLight = finish == .chrome || finish == .silver || finish == .grey
         light = isLight
         let v = (finish == .chrome || finish == .black) ? true : violet
         legStops = AriWalkModel.legStops(finish, v)
         ballStops = AriWalkModel.ballStops(finish, v)
-        rimAlpha = isLight ? 0.42 : 0.55
+        thoraxStops = finish == .grey ? AriWalkModel.greyThorax : ballStops
+        legDarkStops = finish == .grey ? AriWalkModel.greyLegDark : nil
+        legLift = 0.78 * legW
+        rimAlpha = finish.midnightLit ? 0.16 : finish == .grey ? 0.30 : isLight ? 0.42 : 0.55
         top = oy - 0.46 * L
         ground = oy
         groundPerCycle = gait.stride / gait.duty * abs(cos(ps)) * L
@@ -193,7 +211,7 @@ struct AriWalkModel {
         right = xs.max() ?? 0
     }
 
-    func opacity(_ key: String) -> Double { restOpacity[key] ?? 1 }
+    func opacity(_ key: String) -> Double { finish.midnightLit ? 1 : restOpacity[key] ?? 1 }
 
     /// How far the line moves under her per stride at full amplitude, for a pace (0 walk, 1 skitter).
     func groundAt(pace k: Double) -> Double {
@@ -342,21 +360,77 @@ struct AriWalkModel {
         return sign < 0 ? Array(pts.reversed()) : pts
     }
 
+    // MARK: Midnight lighting (Ari on Midnight/ari-midnight-finish.md, 7 Nov 2026)
+
+    struct CylinderAxis {
+        let lit: Point
+        let shadow: Point
+    }
+
+    /// The taper's quads are [a+, b+, b-, a-]. Aim across the segment toward
+    /// the fixed upper-left light; re-evaluate from the posed polygon every frame.
+    static func cylinderAxis(_ quad: [Point]) -> CylinderAxis? {
+        guard quad.count == 4, quad.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+        let a = Point(x: (quad[0].x + quad[3].x) / 2, y: (quad[0].y + quad[3].y) / 2)
+        let b = Point(x: (quad[1].x + quad[2].x) / 2, y: (quad[1].y + quad[2].y) / 2)
+        let dx = b.x - a.x, dy = b.y - a.y, length = hypot(dx, dy)
+        guard length > 1e-9 else { return nil }
+        var nx = -dy / length, ny = dx / length
+        if nx * -0.28 - ny < 0 { nx = -nx; ny = -ny }
+        let c = Point(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        let projections = quad.map { ($0.x - c.x) * nx + ($0.y - c.y) * ny }
+        guard let lo = projections.min(), let hi = projections.max(), hi - lo > 1e-9 else { return nil }
+        return CylinderAxis(lit: Point(x: c.x + nx * hi, y: c.y + ny * hi),
+                            shadow: Point(x: c.x + nx * lo, y: c.y + ny * lo))
+    }
+
+    struct JointLight {
+        let center: Point
+        let radius: Double
+    }
+
+    /// Joint discs use 24 vertices. The highlight is (0.40, 0.34) of the disc's
+    /// bounding box, with radius 0.72 of its diameter, as in the SVG master.
+    static func jointLight(_ polygon: [Point]) -> JointLight? {
+        guard polygon.count == 24, polygon.allSatisfy({ $0.x.isFinite && $0.y.isFinite }),
+              let x0 = polygon.map(\.x).min(), let x1 = polygon.map(\.x).max(),
+              let y0 = polygon.map(\.y).min(), let y1 = polygon.map(\.y).max(), x1 > x0, y1 > y0 else { return nil }
+        return JointLight(center: Point(x: x0 + (x1 - x0) * 0.40, y: y0 + (y1 - y0) * 0.34),
+                          radius: 0.72 * max(x1 - x0, y1 - y0))
+    }
+
+    static let cylinderStops = [s(0, "#ffffff", 0.06), s(0.14, "#ffffff", 0.66), s(0.34, "#ffffff", 0.16),
+                                s(0.52, "#000000", 0.08), s(0.78, "#000000", 0.4), s(1, "#000000", 0.64)]
+    static let jointStops = [s(0, "#ffffff", 0.40), s(0.45, "#ffffff", 0), s(1, "#000000", 0.55)]
+    static let midnightRim = [s(0.62, "#ffffff", 0), s(1, "#d5cdff", 0.16)]
+    /// Phosphor's rim: Midnight's, in the theme's focus green (#abffbf).
+    static let phosphorRim = [s(0.62, "#ffffff", 0), s(1, "#abffbf", 0.16)]
+    static let midnightSpec = [s(0, "#ffffff", 0.88), s(0.5, "#ffffff", 0.32), s(1, "#ffffff", 0)]
+
     // MARK: finishes (same stops as the brand-kit SVGs)
 
     private static func s(_ l: Double, _ h: String, _ a: Double = 1) -> Stop { Stop(location: l, hex: h, alpha: a) }
 
     private static func legStops(_ f: Finish, _ v: Bool) -> [Stop] {
         switch f {
+        case .midnight: return [s(0, "#6e707b"), s(0.3, "#44454e"), s(0.6, "#2e2e37"), s(0.84, "#352c5e"), s(1, "#7a62c8")]
+        // Midnight's stops with the greys turned a little green and the violet foot glow in
+        // Phosphor's greens (selected #104327 toward tint #55ee86).
+        case .phosphor: return [s(0, "#6c7b72"), s(0.3, "#424f48"), s(0.6, "#2b3631"), s(0.84, "#104327"), s(1, "#45c472")]
         case .chrome: return [s(0, "#ffffff"), s(0.40, "#cfd2dc"), s(0.62, "#7d8090"), s(0.82, "#9d92c9"), s(1, "#d6b08c")]
         case .black: return [s(0, "#9a9dad"), s(0.42, "#2e2f39"), s(0.62, "#15151b"), s(1, "#4a3a8c")]
         case .silver: return [s(0, "#ffffff"), s(0.45, "#d7d9e0"), s(0.72, "#9a9da8"), s(1, v ? "#a79ccc" : "#b4b7c2")]
         case .graphite: return [s(0, "#9a9dad"), s(0.42, "#3a3b45"), s(0.68, "#1a1a21"), s(1, v ? "#4a3a8c" : "#33343d")]
+        case .grey: return [s(0, "#c8cad2"), s(0.42, "#8f919c"), s(0.70, "#5e606a"), s(1, "#474951")]
         }
     }
 
     private static func ballStops(_ f: Finish, _ v: Bool) -> [Stop] {
         switch f {
+        case .midnight:
+            return [s(0, "#d4d6e0"), s(0.16, "#8a8c98"), s(0.34, "#2b2b33"), s(0.58, "#1c1c23"), s(0.8, "#352b66"), s(1, "#8d6bff")]
+        case .phosphor:
+            return [s(0, "#d2e6d8"), s(0.16, "#889a8f"), s(0.34, "#29332d"), s(0.58, "#19231d"), s(0.8, "#125a32"), s(1, "#55ee86")]
         case .chrome:
             return [s(0, "#ffffff"), s(0.30, "#e6e8ef"), s(0.50, "#a3a6b4"), s(0.535, "#2a2a33"), s(0.64, "#1f1e28"),
                     s(0.78, "#4e4670"), s(0.92, "#8d6bff"), s(1, "#d9a77a")]
@@ -369,8 +443,16 @@ struct AriWalkModel {
         case .graphite:
             return [s(0, "#d6d8e0"), s(0.30, "#6a6c78"), s(0.5, "#17171d"), s(0.72, "#1b1b22"),
                     s(0.9, v ? "#4b3a9e" : "#2e2f38"), s(1, v ? "#8d6bff" : "#45464f")]
+        case .grey:
+            return [s(0, "#b4b6c0"), s(0.22, "#9597a2"), s(0.42, "#5f616b"), s(0.58, "#2e3036"), s(0.80, "#1f2025"),
+                    s(0.93, "#232429"), s(1, "#55575f")]
         }
     }
+
+    // Ari the Grey, the team's Midnight pick (brand kit: Ari the Grey from Claude App).
+    private static let greyThorax = [s(0, "#b0b2bc"), s(0.20, "#8c8e99"), s(0.38, "#50525c"), s(0.52, "#2a2b31"),
+                                     s(0.80, "#1f2025"), s(0.93, "#232429"), s(1, "#55575f")]
+    private static let greyLegDark = [s(0, "#6b6d78"), s(0.45, "#3a3c44"), s(0.75, "#2a2b31"), s(1, "#222328")]
 }
 
 // MARK: - Layout: Ari on her strand, with the wordmark beneath (matches the brand-kit stacked SVGs)
@@ -410,8 +492,9 @@ struct AriMarkLayout {
         strandY = 0
         let sw = (small ? 0.016 : 0.011) * L
         strandWidth = sw
-        let dark = finish == .chrome || finish == .silver
-        let col = dark ? "#d6d8e0" : "#2a2b33", hi = dark ? "#ffffff" : "#000000"
+        let dark = finish == .chrome || finish == .silver || finish == .grey || finish.midnightLit
+        let col = finish == .phosphor ? "#8a9b90" : finish == .midnight ? "#8e909b" : dark ? "#d6d8e0" : "#2a2b33"
+        let hi = finish == .phosphor ? "#b0c2b6" : finish == .midnight ? "#b4b6c0" : dark ? "#ffffff" : "#000000"
         let w = x1 - x0
         strandStops = [
             AriWalkModel.Stop(location: 0, hex: col, alpha: 0),
@@ -433,8 +516,8 @@ struct AriMarkLayout {
             let cw = (quiet ? 0.6 : 0.7) * span / (b.maxX - b.minX) * AriWordmark.capHeight
             let ws = cw / AriWordmark.capHeight
             let base = 0.62 * cw + cw
-            word = Word(tx: -(b.minX + b.maxX) / 2 * ws, ty: base, scale: ws, opacity: quiet ? 0.78 : 1,
-                        hex: dark ? "#f2f2f6" : "#22232b")
+            word = Word(tx: -(b.minX + b.maxX) / 2 * ws, ty: base, scale: ws, opacity: quiet && finish != .grey ? 0.78 : 1,
+                        hex: finish == .phosphor ? "#daffe0" : finish == .midnight ? "#dcdbe3" : finish == .grey ? "#D6D5DE" : dark ? "#f2f2f6" : "#22232b")
             bottom = base + 0.02 * cw
         }
         let pad = 0.12 * L

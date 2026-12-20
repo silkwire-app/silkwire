@@ -1,0 +1,77 @@
+(version 1)
+; Test isolation: the OS boundary for Scripts/isolated-test.sh. It confines the WHOLE command: the
+; toolchain's swift (started directly, not through xcrun), the Scripts/test.swift runner, the compiler
+; it starts, every suite executable and every process those start. A sandbox applied by sandbox-exec
+; is inherited by every child process and can't be removed.
+;
+; FILE READS AND WRITES ARE ALLOW-LISTS. Every file read and every file write is denied, then only the
+; places below are allowed. Anything else the build or a test touches fails, and the log names it.
+; (Non-file operations stay at the default, except the explicit denies at the end: no keychain, no
+; WebKit or URL-session daemons, no preferences service, no Apple Events, no network at all.)
+;
+; The wrapper fills in, at run time (all canonical paths):
+;   @SRC@        this checkout
+;   @TOOLROOT@   the selected developer tools: the Xcode.app bundle that /var/db/xcode_select_link
+;                points into, or /Library/Developer/CommandLineTools
+;   @PRIVATE@    the wrapper's fresh run-private folder: the private HOME, TMPDIR and module caches
+;   @METADATA@   one (literal "...") for "/" and every folder above an allowed read location, so
+;                paths can be resolved; this allows stat and readlink of those folders only
+(allow default)
+(deny file-read*)
+(deny file-write*)
+
+; READS
+(allow file-read* (subpath "@SRC@"))
+(allow file-read* (subpath "@TOOLROOT@"))
+(allow file-read* (subpath "@PRIVATE@"))
+; System frameworks and libraries (including the dyld shared cache in the OS cryptex), shared data
+; (ICU, time zones), the toolchain selection link, the root-level /var /tmp /etc links, and /dev.
+(allow file-read*
+  (subpath "/System")
+  (subpath "/usr/lib")
+  (subpath "/usr/share")
+  (subpath "/private/var/db/dyld")
+  (subpath "/private/var/db/timezone")
+  (literal "/private/etc/localtime")
+  (literal "/private/var/db/xcode_select_link")
+  (literal "/var") (literal "/tmp") (literal "/etc")
+  (subpath "/dev"))
+(allow file-read-metadata @METADATA@)
+; Listing "/" itself (names only, nothing below it). swift-frontend aborted without it (Run 1, Nov 30:
+; "deny(1) file-read-data /"). Literal only, never subpath. No later rule denies file reads.
+(allow file-read-data (literal "/"))
+
+; WRITES: only run-private places.
+(allow file-write* (subpath "@PRIVATE@"))
+(allow file-write* (subpath "@SRC@/output"))
+(allow file-write* (subpath "/dev"))
+
+; Keychain daemons.
+(deny mach-lookup
+  (global-name "com.apple.SecurityServer")
+  (global-name "com.apple.securityd")
+  (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.secd")
+  (global-name "com.apple.security.keychain-circle-notification")
+  (global-name "com.apple.security.cloudkeychainproxy3")
+  (global-name "com.apple.security.agent")
+  (global-name "com.apple.security.authhost"))
+
+; WebKit's content and networking helpers and the background URL session daemon start through
+; launchd, outside this sandbox. Tests refuse WebKit; this stops them starting at all.
+(deny mach-lookup
+  (global-name-regex #"^com\.apple\.WebKit\.")
+  (xpc-service-name-regex #"^com\.apple\.WebKit\.")
+  (global-name "com.apple.nsurlsessiond"))
+
+; The preferences service (Jason, review round 3): no process in this command (the compiler, the
+; runner, the suite or any child) can ask cfprefsd for any preferences domain, real or not. Note: a
+; blocked preferences lookup may silently return defaults rather than fail, so a passing run does not
+; prove that nothing asked.
+(deny mach-lookup
+  (global-name "com.apple.cfprefsd.daemon")
+  (global-name "com.apple.cfprefsd.agent"))
+
+; No other app is driven and nothing leaves the Mac: no Apple Events and no network at all.
+(deny appleevent-send)
+(deny network*)

@@ -65,9 +65,10 @@ import SwiftUI
         check(source.contains("folder.fill") && source.contains("Image(systemName: \"doc.text\")"), "source contract: folders and pages use distinct icons")
         check(source.contains(".padding(.leading, folder.isEmpty ? 0 : 22)"), "source contract: contained pages indent 22 points; top-level pages do not")
         check(source.contains("Button { open(page.id) }") && source.contains("state.go(.page(id))"), "source contract: page buttons navigate by UUID, never by title")
-        check(source.contains(".accessibilityLabel(\"Folder: \" + folder)") && source.contains(".accessibilityLabel(\"Page: \" + page.title)"), "source contract: accessibility distinguishes folders from pages")
+        check(source.contains(".accessibilityLabel(\"Folder: \" + folder)") && source.contains(".accessibilityLabel(\"Page: \" + Alexandria.displayTitle(page))"), "source contract: accessibility distinguishes folders from pages")
         check(source.contains(".onChange(of: currentID)") && source.contains("disclosure.reveal(pageID: id, in: pages)"), "source contract: selecting a page through another route reveals only its folder")
-        check(source.contains("Label(page.title, systemImage: page.id == current.id ? \"checkmark\" : \"doc.text\")"), "source contract: narrow-window Contents retains page icons and current-page checkmark")
+        // Alexandria cleanup: the narrow-window Contents menu became the Browse popover, which marks the current page.
+        check(source.contains("page.id == currentID ? SilkwireTheme.wash(0.10) : Color.clear"), "source contract: Browse marks the current page")
         check(source.contains("expanded: disclosure.isExpanded(group.folder)") && source.contains("toggle: { disclosure.toggle(group.folder) }"), "source contract: every folder row reads and changes the same disclosure owner")
         check(source.contains("return AlexandriaContentsList(title: title, pages: siblings, currentID: current.id)") && source.contains("// Reset the single open-folder choice when entering another Project or vault/shelf."), "source contract: the reader hosts the shared list with a Project/vault identity")
         print("AlexandriaContentsTests: \(checks) checks, \(failures) failures; synthetic/offscreen only")

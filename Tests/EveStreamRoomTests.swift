@@ -51,11 +51,11 @@ import AppKit
         guard let transport = transports["eve"] else { throw nativeFailure("Missing transport") }
         let preview = "Already-visible reply text"
         transport.eventHandler?(.delta(preview))
-        try await wait("published") { store.conversation.messages.last(where: { $0.author == "Eve" })?.text == preview }
-        guard let original = store.conversation.messages.last(where: { $0.author == "Eve" }) else { throw nativeFailure("Missing reply") }
+        try await wait("published") { store.conversation.messages.last(where: { $0.author == names["eve"]! })?.text == preview }
+        guard let original = store.conversation.messages.last(where: { $0.author == names["eve"]! }) else { throw nativeFailure("Missing reply") }
         transport.eventHandler?(.replace("")); transport.eventHandler?(.replace(""))
         try await Task.sleep(for: .milliseconds(50))
-        let pending = store.conversation.messages.last(where: { $0.author == "Eve" })
+        let pending = store.conversation.messages.last(where: { $0.author == names["eve"]! })
         check(pending?.text == preview, scenario + ": empty updates cannot erase visible prose")
         check(pending?.id == original.id && pending?.state == "streaming" && store.busy, scenario + ": identity and streaming state remain stable")
         var expectedText = preview, expectedState = scenario
@@ -65,8 +65,8 @@ import AppKit
             transport.eventHandler?(.replace(expectedText))
             transport.eventHandler?(.finished(status: "completed", message: nil))
         case "new-answer":
-            expectedText = "New answer only"; expectedState = "completed"
-            transport.eventHandler?(.delta(expectedText))
+            expectedText = preview + "\n\nNew answer"; expectedState = "completed"
+            transport.eventHandler?(.delta("New answer"))
             transport.eventHandler?(.finished(status: "completed", message: nil))
         case "empty-completion":
             expectedState = "failed"
@@ -75,16 +75,16 @@ import AppKit
         default: transport.eventHandler?(.finished(status: "failed", message: "Synthetic failure"))
         }
         try await wait("settlement") { !store.busy }
-        let final = store.conversation.messages.last(where: { $0.author == "Eve" })
+        let final = store.conversation.messages.last(where: { $0.author == names["eve"]! })
         check(final?.text == expectedText, scenario + ": correct retained or replacement text after settlement")
         check(final?.id == original.id && final?.state == expectedState, scenario + ": original message gets the honest terminal state")
         check(transport.prompts.count == 1, scenario + ": no duplicate dispatch")
-        check(store.conversation.messages.filter { $0.author == "Eve" }.count == 1, scenario + ": no duplicate reply bubble")
+        check(store.conversation.messages.filter { $0.author == names["eve"]! }.count == 1, scenario + ": no duplicate reply bubble")
     }
     static func main() async throws {
         setbuf(stdout, nil)
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-stream-store-" + UUID().uuidString)
+        let root = TestIsolation.place(.temporary).resolvingSymlinksInPath().appendingPathComponent("silkwire-stream-store-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         for scenario in ["completed", "interrupted", "failed", "new-answer", "empty-completion"] { try await probe(scenario, root: root) }
         print("EveStreamRoomTests: \(checks) checks, \(failures) failures")

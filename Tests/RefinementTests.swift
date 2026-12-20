@@ -19,6 +19,12 @@ final class MemoryPasteboard: NativeAttachmentPasteboard {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("silkwire-refinement-\(UUID())")
         let token = Attachment(name: "context.txt", mimeType: "text/plain", data: Data("FILE-TOKEN-427".utf8))
+        // A new library starts with an empty placeholder. This suite exercises
+        // recipient selection in an existing team room.
+        var team = Project(); team.name = "Synthetic refinement team"
+        var existingRoom = Conversation(); existingRoom.projectID = team.id
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try JSONEncoder().encode(ConversationWorkspace(activeID: existingRoom.id, conversations: [existingRoom], projects: [team])).write(to: root.appendingPathComponent("workspace.json"))
         var firstID = UUID(), secondID = UUID(), identity = "retained-session"
         do {
             let store = ConversationStore(directory: root); firstID = store.conversation.id

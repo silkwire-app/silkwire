@@ -191,9 +191,9 @@ final class StallWatchdog: @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(300))
         state = try await coordinator.admissionState()
         check(!started1.isSet && state.held.count == 1 && state.held.first?.phase == .uncertain, "an uncertain (unproved) record still blocks the install")
-        check(statuses.last?.contains("aren't proved to have exited") == true && statuses.last?.contains("Release") == true, "and the wait names it as unproved, pointing to Release: \(statuses.last ?? "")")
+        check(statuses.last?.contains("aren't proved to have exited") == true && statuses.last?.contains("restart the Mac") == true, "and the wait names it as unproved, with the way to clear it: \(statuses.last ?? "")")
         let handoffText = StagingInstallLane.waitingText(state, for: install1ID, action: "update") ?? ""
-        check(handoffText.contains("1 finished job whose processes aren't proved") && !handoffText.contains("running Silkwire job"), "the self-update handoff uses the same wording: \(handoffText)")
+        check(handoffText.contains("1 finished workspace whose processes aren't proved") && !handoffText.contains("running Silkwire job"), "the self-update handoff uses the same wording: \(handoffText)")
         try await coordinator.reconcileAfterPhysicalExit(state.held[0], evidence: "fixture: host verified the preview's workers exited")
         let receipt1 = try await install1.value.value
         check(started1.isSet && installer.installed()?.manifestSHA256 == identityA.manifestSHA256 && receipt1["action"] as? String == "install", "after the last holder releases, the install proceeds and installs the reviewed build")
@@ -241,7 +241,7 @@ final class StallWatchdog: @unchecked Sendable {
         state = try await coordinator.admissionState()
         check(state.exclusiveHeld?.operationID == install2ID && state.exclusiveHeld?.phase == .executing && state.held.count == 1, "it holds the registry alone while it runs")
         check((await refusal { try await admitPrivate(try directory("late-2")) } as? Ownership.Failure) == .exclusiveHeld, "an immediate begin is refused (exclusiveHeld) during the install")
-        check(HostExecutionCoordinator.privateAdmissionRefusal(state)?.contains("Staging install") == true, "with the plain refusal text the rooms show")
+        check(coordinator.privateAdmissionRefusal(state)?.contains("Staging install") == true, "with the plain refusal text the rooms show")
         let waitingWorkspace = try directory("waiting-2")
         let admittedLate = Flag()
         let waiter = Task { @MainActor in let value = try await admitPrivate(waitingWorkspace, wait: true); admittedLate.set(); return value }
@@ -372,7 +372,11 @@ final class StallWatchdog: @unchecked Sendable {
         // Simulate the half-written copy an interrupted copyItem leaves behind.
         try files.createDirectory(at: installer.target.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
         try Data("partial".utf8).write(to: installer.target.appendingPathComponent("Contents/MacOS/Silkwire"))
-        check((await refusal { try await admitPrivate(try directory("stuck-4")) } as? Ownership.Failure) == .exclusiveHeld, "before recovery, the dead installer's lane still blocks new work")
+        // Read the registry, not a private admission: a refused admission runs this same recovery
+        // itself (update holds rounds 2-3), so it would release the lane before the check below.
+        let stuck4 = try await coordinator.admissionState()
+        check(stuck4.exclusiveHeld?.operationID == crashed?.operationID && coordinator.privateAdmissionRefusal(stuck4) != nil,
+              "before recovery, the dead installer's lane still blocks new work")
         let recovered = await lane.recoverInterrupted()
         let released = recovered.contains { if case .released(let id, let evidence) = $0 { return id == crashed?.operationID && evidence.contains("exact installer process") }; return false }
         let lane4 = await record(crashed?.operationID ?? UUID())
@@ -431,10 +435,12 @@ final class StallWatchdog: @unchecked Sendable {
         func releasedEvidence(_ results: [StagingInstallLane.Recovery], _ id: UUID) -> String? {
             for case .released(let found, let evidence) in results where found == id { return evidence }; return nil
         }
+        /// Reads the registry only. Opening a workspace here would run the admission's own
+        /// stranded-update recovery with the real scan, and so would release a lane whose
+        /// workload really has ended, whatever the lane under test answered (round 4).
         func stillHeld(_ id: UUID) async -> Bool {
-            let held = try? await coordinator.admissionState().exclusiveHeld
-            let blocked = (await refusal { try await admitPrivate(try directory("blocked-" + UUID().uuidString)) } as? Ownership.Failure) == .exclusiveHeld
-            return held?.operationID == id && blocked
+            guard let state = try? await coordinator.admissionState() else { return false }
+            return state.exclusiveHeld?.operationID == id && coordinator.privateAdmissionRefusal(state) != nil
         }
         /// Releases are retried briefly: a busy machine can leave a pass incomplete.
         func recoverUntilReleased(_ lane: StagingInstallLane, _ id: UUID) async -> (String?, [StagingInstallLane.Recovery]) {

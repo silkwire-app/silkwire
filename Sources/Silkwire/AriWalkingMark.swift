@@ -41,7 +41,7 @@ struct AriWalkingMark: View {
     var skitterCadence: Double
     /// A soft highlight that drifts back along the strand while she walks.
     var glint: Bool
-    /// nil follows the colour scheme: silver with violet on dark, graphite without violet on light (the approved pair).
+    /// nil follows the colour scheme: Midnight on dark, graphite without violet on light (the approved pair).
     var finish: AriWalkModel.Finish?
     var violet: Bool?
     /// The app's own Reduce Motion setting; the system setting is always respected as well.
@@ -71,7 +71,7 @@ struct AriWalkingMark: View {
     @State private var animating = false
     @State private var introPlayed = false
 
-    private var resolvedFinish: AriWalkModel.Finish { finish ?? (colorScheme == .dark ? .silver : .graphite) }
+    private var resolvedFinish: AriWalkModel.Finish { finish ?? AriWalkModel.sidebarFinish(isDark: colorScheme == .dark, phosphor: AppearanceFollow.shared.darkChoice == .phosphor) }
     private var resolvedViolet: Bool { violet ?? (colorScheme == .dark) }
     private var still: Bool { reduceMotion || systemReduceMotion }
     private var resolvedCadence: Double { cadence ?? ((behavior == .loop || behavior == .wander) ? 1.3 : 1.15) }
@@ -155,7 +155,7 @@ struct AriWalkingMark: View {
 
 enum AriRenderer {
     static func draw(_ mark: AriMarkLayout, walker: AriWalker, glint: Bool, into context: inout GraphicsContext,
-                     size: CGSize) {
+                     size: CGSize, strand: Bool = true) {
         let vb = mark.viewBox
         guard vb.width > 0, vb.height > 0, size.width > 0, size.height > 0 else { return }
         let s = min(size.width / vb.width, size.height / vb.height)
@@ -167,21 +167,33 @@ enum AriRenderer {
 
         // the strand
         let x0 = mark.strandX0, x1 = mark.strandX1, y = mark.strandY, w = mark.strandWidth
-        ctx.fill(Path(CGRect(x: x0, y: y - w / 2, width: x1 - x0, height: w)),
-                 with: .linearGradient(gradient(mark.strandStops), startPoint: CGPoint(x: x0, y: y),
-                                       endPoint: CGPoint(x: x1, y: y)))
-        if glint && walker.amp > 0 { drawGlints(mark, dist: walker.dist, amp: walker.amp, into: ctx) }
+        if strand {
+            ctx.fill(Path(CGRect(x: x0, y: y - w / 2, width: x1 - x0, height: w)),
+                     with: .linearGradient(gradient(mark.strandStops), startPoint: CGPoint(x: x0, y: y),
+                                           endPoint: CGPoint(x: x1, y: y)))
+        }
+        if strand && glint && walker.amp > 0 { drawGlints(mark, dist: walker.dist, amp: walker.amp, into: ctx) }
 
         // Ari, far to near
         let legShading = GraphicsContext.Shading.linearGradient(gradient(m.legStops), startPoint: CGPoint(x: 0, y: m.top),
                                                                 endPoint: CGPoint(x: 0, y: m.ground))
-        let ball = gradient(m.ballStops)
-        let rim = Gradient(stops: [.init(color: .black.opacity(0), location: 0.55),
+        let ball = gradient(m.ballStops), thorax = gradient(m.thoraxStops)
+        let grey = m.finish == .grey, midnight = m.finish.midnightLit
+        let rim = midnight ? gradient(m.finish == .phosphor ? AriWalkModel.phosphorRim : AriWalkModel.midnightRim) : Gradient(stops: [.init(color: .black.opacity(0), location: 0.55),
                                    .init(color: .black.opacity(m.rimAlpha), location: 1)])
-        let spec = Gradient(stops: [.init(color: .white.opacity(0.95), location: 0),
-                                    .init(color: .white.opacity(0.35), location: 0.5),
+        let spec = midnight ? gradient(AriWalkModel.midnightSpec) : Gradient(stops: [.init(color: .white.opacity(grey ? 0.30 : 0.95), location: 0),
+                                    .init(color: .white.opacity(grey ? 0.14 : 0.35), location: 0.5),
                                     .init(color: .white.opacity(0), location: 1)])
-        for piece in m.pose(phase: walker.phase, amplitude: walker.amp, pace: walker.pace) {
+        let pieces = m.pose(phase: walker.phase, amplitude: walker.amp, pace: walker.pace)
+        // Grey: a dark smudge on the wire, between it and her body, so she sits on it.
+        if strand, grey, let abd = pieces.first(where: { $0.kind == .abd }), let pro = pieces.first(where: { $0.kind == .pro }) {
+            let left = Swift.min(abd.center.x - abd.rx, pro.center.x - pro.rx)
+            let right = Swift.max(abd.center.x + abd.rx, pro.center.x + pro.rx)
+            let contact = Gradient(stops: [.init(color: .black.opacity(0.95), location: 0), .init(color: .black.opacity(0.6), location: 0.6),
+                                           .init(color: .black.opacity(0), location: 1)])
+            fillOval(ctx, center: CGPoint(x: (left + right) / 2, y: y), rx: (right - left) / 2, ry: abd.ry * 0.26, rotation: .zero, gradient: contact)
+        }
+        for piece in pieces {
             switch piece.kind {
             case .leg, .palp:
                 var path = Path()
@@ -193,14 +205,24 @@ enum AriRenderer {
                 }
                 var c = ctx
                 c.opacity = m.opacity(piece.key)
-                c.fill(path, with: legShading)
+                if let dark = m.legDarkStops {
+                    // Grey: dark underneath, lit along the top, clipped to the leg's own outline.
+                    c.fill(path, with: .linearGradient(gradient(dark), startPoint: CGPoint(x: 0, y: m.top), endPoint: CGPoint(x: 0, y: m.ground)))
+                    var lit = c
+                    lit.clip(to: path)
+                    lit.translateBy(x: 0, y: -m.legLift)
+                    lit.fill(path, with: legShading)
+                } else {
+                    c.fill(path, with: legShading)
+                    if midnight { drawCylinderLighting(piece, into: c) }
+                }
             case .pro, .ped, .abd:
                 let cx = piece.center.x, cy = piece.center.y, rx = piece.rx, ry = piece.ry
                 ctx.fill(Path(ellipseIn: CGRect(x: cx - rx, y: cy - ry, width: 2 * rx, height: 2 * ry)),
-                         with: .linearGradient(ball, startPoint: CGPoint(x: 0, y: cy - ry), endPoint: CGPoint(x: 0, y: cy + ry)))
+                         with: .linearGradient(piece.kind == .pro ? thorax : ball, startPoint: CGPoint(x: 0, y: cy - ry), endPoint: CGPoint(x: 0, y: cy + ry)))
                 fillOval(ctx, center: CGPoint(x: cx, y: cy), rx: rx, ry: ry, rotation: .zero, gradient: rim)
                 if piece.kind != .ped {
-                    fillOval(ctx, center: CGPoint(x: cx - rx * 0.30, y: cy - ry * 0.58), rx: rx * 0.30, ry: ry * 0.14,
+                    fillOval(ctx, center: CGPoint(x: cx - rx * 0.30, y: cy - ry * 0.58), rx: rx * (grey ? 0.52 : 0.30), ry: ry * (grey ? 0.30 : 0.14),
                              rotation: .degrees(-18), gradient: spec)
                 }
             }
@@ -221,6 +243,30 @@ enum AriRenderer {
                 c.fill(wordPath, with: .color(color(word.hex, 1)))
             }
         }
+    }
+
+    /// Midnight alone: all overlays are fills over the existing opaque leg. No extra
+    /// clips, masks or geometry; the gradient axes follow the current posed segments.
+    private static func drawCylinderLighting(_ piece: AriWalkModel.Piece, into ctx: GraphicsContext) {
+        for polygon in piece.polygons {
+            guard let axis = AriWalkModel.cylinderAxis(polygon) else { continue }
+            ctx.fill(polygonPath(polygon), with: .linearGradient(gradient(AriWalkModel.cylinderStops),
+                     startPoint: axis.lit.cg, endPoint: axis.shadow.cg))
+        }
+        for polygon in piece.polygons {
+            guard let light = AriWalkModel.jointLight(polygon) else { continue }
+            ctx.fill(polygonPath(polygon), with: .radialGradient(gradient(AriWalkModel.jointStops),
+                     center: light.center.cg, startRadius: 0, endRadius: light.radius))
+        }
+    }
+
+    private static func polygonPath(_ polygon: [AriWalkModel.Point]) -> Path {
+        var path = Path()
+        guard let first = polygon.first else { return path }
+        path.move(to: first.cg)
+        for point in polygon.dropFirst() { path.addLine(to: point.cg) }
+        path.closeSubpath()
+        return path
     }
 
     /// An elliptical radial gradient: a unit circle, scaled to the oval (as SVG does for objectBoundingBox).

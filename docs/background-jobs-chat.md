@@ -89,7 +89,8 @@ its place held. After four, begins are refused. Release can't free a place, by d
 - **Submit.** The room chooses `operationID` (the job ID), saves the card to disk
   first ("Handing off…"), resolves the scope, then awaits `submit`. The
   `workDescription` is the card's plain-English title (240 UTF-8 bytes or fewer),
-  with limits of 1 step. A refusal reaches the teammate as "No operation ran…". A
+  with limits of 2 steps: one does the job, and the other is only for carrying it on
+  after Silkwire closes. A refusal reaches the teammate as "No operation ran…". A
   reused identity (`reconciliationRequired`) shows "Needs review".
 - **Requested work.** The host's Plan or Prepare callback can read the teammate's
   exact `WORK_PROJECT` JSON with `BackgroundJobDesk.requestedWork(job:conversationID:)`.
@@ -102,11 +103,15 @@ its place held. After four, begins are refused. Release can't free a place, by d
   snapshot reports the end and `heldPhysicalOperations()` shows nothing held for
   that job. Only then does it say "Stopped". With the real host, a job stopped
   mid-step ends `needsReview`, so it says "Stopped · needs review".
-- **Results.** Only from `pendingResults`. Each one is inserted as a
-  "Background job" message keyed by `resultID`, saved durably, and then
-  `acknowledgeResult` is called. A repeated poll, or a launch after a crash between
-  the insert and the acknowledgment, finds the saved message and only acknowledges.
-  Stopped and failed jobs have no result; their card shows the host's note.
+- **Endings.** Every job that ends posts exactly one "Background job" line, however it
+  ended: passed, failed, timed out, stopped, not started or unknown. The line names the
+  step that ended it, says whether an app is ready, and says what was saved. The line
+  and the card's `reported` mark are one save. A pass comes only from `pendingResults`
+  and is keyed by `resultID`; any other ending is keyed `ended-<job ID>`. Once that save
+  is durable, a pass is acknowledged. A repeated poll, or a crash before the
+  acknowledgment, finds the mark and posts nothing.
+- **The app.** A pass names an app only if one in the job's private copy says it was
+  built from exactly the job's revision with clean source (`HostNativeBuilderJobs.builtApp`).
 - **Physical holds.** After a job ends, held operations are matched to the job's
   `pendingOperationID`. A match shows "May still be running · reason" and a Release
   button. Release calls `checkPhysicalExit` and then `reconcilePhysicalExit`. A
@@ -116,13 +121,34 @@ its place held. After four, begins are refused. Release can't free a place, by d
   stopping) or physically held, these steps are refused with "No operation ran":
   `write`, `replace`, `apply`, `integrate`, `checkpoint`, `handoff` and `release`.
   `begin` is governed by the work places (above).
-- **Restart.** Cards come back from `Conversation.backgroundJobs`. Every card that
-  still needs the host is re-read. If the host has no record, a card that was
-  "Handing off…" becomes "Not accepted · nothing ran", and any other unfinished
-  card becomes "Status unknown".
-- **Follow-up.** After a receipt is saved, the owner may get a short turn (author
-  Silkwire, detail "Background job follow-up") to explain it. It is queued like any
-  turn, never while the room is busy, and only the owner is asked.
+- **Closing Silkwire.** Quitting ends the job's command and everything it started, in any
+  process group (`NativeProcess.endDescendants`). When Silkwire opens again,
+  a job that was queued or running carries on once under the same job ID: the host
+  proves the old processes ended, then runs its one step again from the beginning
+  (`resumeInterrupted`). This is safe because a job is a network-denied command on one
+  exact commit in a private copy made fresh for each run. After a crash it
+  waits up to about ten minutes for a leftover compiler to finish. If the old run's exit
+  can't be proved, if Stop was pressed, or if it is cut off a second time, the job ends unknown
+  and posts its line. If the host has no record, a card that was still being handed off
+  says it didn't start, and any other says its outcome is unknown.
+- **What a job means for its teammate** is one decision, `BackgroundJobRule.step`, made
+  from the saved card:
+  - *Queued or running:* the teammate waits. It gets no automatic note, and its task and
+    the room say "Waiting for build".
+  - *Ended, turn owed:* the teammate gets exactly one turn with the result, before
+    anything else automatic in the room. A reply already being written doesn't count:
+    the turn follows it. After Stop there is the line and no turn.
+  - *Timed out, stopped or unknown:* nothing more happens by itself until the user
+    writes. After a pass or an ordinary failure, an open task may continue.
+  - At most three results in a row continue the same request; then the room asks the
+    user to Continue.
+- **The same build isn't repeated.** The same command on the same revision is refused,
+  with the reason, while one is queued or running anywhere in the room, or after one
+  timed out. Spacing, or a leading check that HEAD is that revision, doesn't make it a
+  different command. After a timeout it runs again only when the user writes and the
+  teammate adds `"again":true`.
+- **"Needs you"** appears on a task only with a specific question for the user, or an
+  approval waiting. A task paused for any other reason says "Paused".
 - **Passes.** Each teammate's PASS is its own quiet line: "Codex passed · nothing to
   add". When every open-floor reply passed, one more quiet Silkwire line says
   "Everyone passed, nothing to add." That line is not sent to teammates.

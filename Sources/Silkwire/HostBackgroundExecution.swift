@@ -9,13 +9,16 @@ import Foundation
     private let resolve: Resolve
     private let join: Join
     private let cancel: (UUID) -> Void
+    private let didJoin: (BackgroundWorkContext, HostPhysicalExit, String) throws -> Void
+    private var stopping: Set<UUID> = []
     private var active: [UUID: HostExecutionAdmission] = [:]
     init(coordinator: HostExecutionCoordinator, resolve: @escaping Resolve,
-         cancel: @escaping (UUID) -> Void, join: @escaping Join) {
-        self.coordinator = coordinator; self.resolve = resolve; self.cancel = cancel; self.join = join
+         cancel: @escaping (UUID) -> Void, join: @escaping Join, didJoin: @escaping (BackgroundWorkContext, HostPhysicalExit, String) throws -> Void = { _,_,_ in }) {
+        self.coordinator = coordinator; self.resolve = resolve; self.cancel = cancel; self.join = join; self.didJoin = didJoin
     }
     func requestStop(_ id: UUID) {
         if let admission = active[id] {
+            stopping.insert(id)
             coordinator.requestStop(admission)
             if !admission.finishing { cancel(id) }
         } else { cancel(id) }
@@ -36,7 +39,10 @@ import Foundation
             conversationID: context.item.scope.conversationID, kind: .backgroundJob,
             authorize: fresh, mayOperate: context.mayPerformOperation)
         active[context.item.id] = admission
-        defer { active.removeValue(forKey: context.item.id) }
+        defer { active.removeValue(forKey: context.item.id); stopping.remove(context.item.id) }
+        admission.onStop = { [weak self] in self?.requestStop(context.item.id) }
+        let agent = context.item.scope.agentID
+        await coordinator.label(context.stepID, who: agent.prefix(1).uppercased() + agent.dropFirst(), what: context.item.title)
         let fenced = BackgroundWorkContext(item: context.item, stepID: context.stepID, mayPerformOperation: {
             !admission.fenced && context.mayPerformOperation()
         })
@@ -58,7 +64,15 @@ import Foundation
         let exit: HostPhysicalExit
         if dispatched { exit = await Task { await self.join(fenced) }.value }
         else { exit = .verified(evidence: "host: dispatch fenced before executor invocation") }
-        try await coordinator.finish(admission, exit: exit)
+        do { try await coordinator.finish(admission, exit: exit) }
+        catch { try? didJoin(fenced,.unconfirmed(reason:"Physical exit or durable ownership finish is uncertain."),"recovery"); throw error }
+        // For production NativeBuilder jobs each dispatch is terminal. Generic
+        // multi-step checkpoint executors retain their file claim across slices.
+        switch outcome {
+        case .success(.checkpoint), .success(.paused): break
+        case .success(.completed): try didJoin(fenced,exit,stopping.contains(context.item.id) || !context.mayPerformOperation() ? "stopped" : "review")
+        case .failure: try didJoin(fenced,exit,stopping.contains(context.item.id) || !context.mayPerformOperation() ? "stopped" : "failed")
+        }
         return try outcome.get()
     }
 }

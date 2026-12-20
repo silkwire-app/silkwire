@@ -36,7 +36,7 @@ do {
         try install.run(); install.waitUntilExit(); exit(install.terminationStatus)
     }
     let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: source.appendingPathComponent("Contents/Info.plist")), format: nil) as? [String: Any]
-    guard plist?["CFBundleIdentifier"] as? String == (staging ? "app.silkwire.staging" : preview ? "app.silkwire.native.contextaccess.preview" : "app.silkwire.native.ready.preview"), plist?["CFBundleExecutable"] as? String == "Silkwire",
+    guard plist?["CFBundleIdentifier"] as? String == (staging ? "app.silkwire.staging" : preview ? "app.silkwire.native.preview" : "app.silkwire.native.ready.preview"), plist?["CFBundleExecutable"] as? String == "Silkwire",
           !staging || plist?["SilkwireEnvironment"] as? String == "staging" else { throw NSError(domain: "Silkwire.Install", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unexpected bundle identity; nothing installed."]) }
     let pipe = Pipe(), job = Process(); job.executableURL = URL(fileURLWithPath: "/bin/ps"); job.arguments = ["-axo", "command="]; job.standardOutput = pipe
     try job.run(); let processes = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""; job.waitUntilExit()
@@ -47,6 +47,9 @@ do {
     try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
     var backup: URL?
     if files.fileExists(atPath: target.path) {
+        if preview && Bundle(url: target)?.bundleIdentifier != plist?["CFBundleIdentifier"] as? String {
+            throw NSError(domain: "Silkwire.Install", code: 3, userInfo: [NSLocalizedDescriptionKey: "Another edition occupies the Preview installation path. Nothing replaced."])
+        }
         let path = target.deletingLastPathComponent().appendingPathComponent("\(name) Backups/\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString)/\(name).app")
         try files.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
         try files.moveItem(at: target, to: path); backup = path

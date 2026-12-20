@@ -29,7 +29,7 @@ extension ConversationStore {
             guard seats[agent]?.state == "connected" else { continue }
             let phrase = "BUILT-" + agent.uppercased() + "-" + UUID().uuidString
             conversation.recipient = agent
-            conversation.draft = "Synthetic authorized trusted Staging task. Implement it yourself here using the offered WORK_PROJECT text broker, not a Builder form or native tools: begin a private workspace from Trusted source; create \(agent).swift with a Swift print of exactly \(phrase); compile using /usr/bin/xcrun swiftc -module-cache-path .module-cache \(agent).swift -o program-\(agent); run ./program-\(agent); finish with actual evidence. Do not ask for permission; this isolated edit/build/test is approved. Keep original source unchanged. Give Jason a short plain-English result."
+            conversation.draft = "Synthetic authorized trusted Staging task. Implement it yourself here using the offered WORK_PROJECT text broker, not a Builder form or native tools: begin a private workspace from Trusted source; create \(agent).swift with a Swift print of exactly \(phrase); compile using /usr/bin/xcrun swiftc -module-cache-path .module-cache \(agent).swift -o program-\(agent); run ./program-\(agent); finish with actual evidence. Do not ask for permission; this isolated edit/build/test is approved. Keep original source unchanged. Give the user a short plain-English result."
             send(); record("\(agent) trusted task settles", await wait(600) { !busy })
             let receipt = trustedReceipts.values.first { $0["owner"] as? String == agent && $0["status"] as? String == "review" }
             record("\(agent) produced a real private task receipt", receipt != nil)
@@ -48,7 +48,7 @@ extension ConversationStore {
             }
         }
         record("teammates have independent workspaces", worktrees.count == participants.count)
-        record("protocol requests remain hidden from visible replies", !conversation.messages.filter { ["Eve", "Claude", "Codex"].contains($0.author) }.contains { $0.text.contains("<<WORK_PROJECT") })
+        record("protocol requests remain hidden from visible replies", !conversation.messages.filter { Array(names.values).contains($0.author) }.contains { $0.text.contains("<<WORK_PROJECT") })
         let unchanged = try await NativeProcess.run(executable: "/usr/bin/git", arguments: ["status", "--porcelain"], directory: fixture, environment: env)
         record("synthetic Staging source remains clean", unchanged.exitCode == 0 && unchanged.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }

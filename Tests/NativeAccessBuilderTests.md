@@ -1,16 +1,53 @@
 # Native scoped access and Builder fixture gate
 
-From the completed source checkout (no Node or external package dependencies):
+From a clean checkout **under your home directory**, on the native Mac host:
 
 ```sh
-swiftc -parse-as-library -O Sources/Silkwire/AgentTransport.swift Sources/Silkwire/Models.swift Sources/Silkwire/NativeProjectAccess.swift Sources/Silkwire/NativeBuilder.swift Sources/Silkwire/NativeProcess.swift Sources/Silkwire/NativeJSONLines.swift Sources/Silkwire/NativeCodexTransport.swift Tests/NativeAccessBuilderTests.swift -o output/native-access-builder-check
-output/native-access-builder-check
+swift Scripts/test.swift NativeAccessBuilderTests
 ```
 
-The fixture provider emits bounded list/read/write protocol text. It does not contact a model. The test genuinely creates clean Git source, private no-hardlinks clone and worktree, runs the exact commands through the macOS sandbox, compares the source state, and checks final durable receipts. It also checks live revoke/root replacement, path/link/secrets exclusions, hash conflicts, agent-summary-only false claims, source/home/Git boundaries, overlapping storage, and descendant Stop/no replay. Temporary libraries/files contain synthetic content only.
+No installation, live provider, app launch, sign-in, or personal library is involved.
+The test runner supplies synthetic storage and a private ownership registry. The
+home-directory location is required to exercise the unrelated-home-read boundary.
+A complete successful suite exits 0; assertions, compilation errors, and crashes
+remain nonzero. A restricted command sandbox cannot validate the full suite.
 
-The transport is substituted only for this fixture gate; a successful fixture gate is not a claim that a real provider completed an edit. The release integration gate must separately exercise the existing signed-in official Codex CLI and inspect its actual diff/receipt.
+The original `status == "review"` assertion is unchanged. Each witnessed
+`FixtureBuilderTransport` sends its protocol reply through an actual
+`/usr/bin/sandbox-exec ... /usr/bin/printf` worker and uses that worker's output.
+`NativeProcess` starts it suspended, registers the native process observer before
+resume, tracks its kernel audit identity/lineage, and joins its output and exit.
+The fixture uses `HostLocalExecutionEvidence` and the native private cleanup
+scanner, the same mechanisms used for real sandboxed local Builder commands.
+Every witness is bound to the actual durable operation/attempt and Builder run.
 
-The acknowledgment fixture sends a terminal event before its asynchronous `send` returns and checks that no next broker turn overlaps it. A second fixture then rejects that late acknowledgment: no broker operation may execute from the premature terminal text.
+Production deliberately marks arbitrary providers as lacking complete exit
+coverage. The fixture uses the existing `verifyPhysicalExit` injection to compose
+the independently witnessed local response workers with the Builder's actual
+command-tree cleanup. It first seals and checks the normal product evidence; only
+the exact provider-coverage refusal can be covered by this fixture-specific proof.
+The original sealed manifest and its disabled reason are never cleared or
+rewritten. All other refusals remain refusals. There is no fabricated positive
+verdict, injected empty inspector, fake audit token, or product policy change.
+Cleanup is the existing **practical private-work policy**, not a claim of kernel
+proof for an entire arbitrary provider workload.
 
-The opt-in live gate is `Tests/NativeBuilderLiveTests.swift`, compiled with the same source list instead of the fixture main. Run its executable with `SILKWIRE_LIVE_BUILDER=1` only for an authorized signed-in integration test. It preserves synthetic source, a private isolated repository/worktree and `live-result.json` with exact Swift compile/run commands, output, diff and completed broker write evidence. It does not substitute a fixture provider.
+The positive case still requires an actual diff, unchanged source, both exact
+commands passing, and final `review`. It also checks three joined witnessed
+workers, released ownership, and refusal of a mismatched Builder run. The delayed
+acknowledgment and summary-only cases use genuine witnesses as well, so their
+intentional execution failures cannot poison later scenarios' ownership slots.
+Their original failure assertions are retained and worker-execution checks ensure
+they cannot pass merely because admission failed.
+
+The negative case executes the same successful edit and commands with real local
+response workers **without a physical-exit witness**, and supplies no custom exit
+verifier. It requires `executionStatus == "review"`, `editingVerified == true`,
+`sourceUnchanged == true`, two passed steps, final `status == "needs-review"`,
+the exact provider-witness refusal, and the exact ownership admission still held.
+It has a separate private registry so the intentionally held fence cannot block
+other scenarios. Both final receipts and the real provider cleanup evidence are
+printed for host review.
+
+This gate exercises fixtures only. It does not demonstrate real-provider editing,
+and it must not be run with live-provider opt-in flags for this review.

@@ -122,7 +122,7 @@ import CoreGraphics
         send("Look at my screen.", to: "claude", ["claude": [#"<<COMPUTER {"action":"screenshot","reason":"See what is open"}>>"#, "I can see the synthetic screen."]])
         try await wait("screenshot turn") { !store.busy }
         let claude = transports["claude"]!
-        check(claude.prompts.first?.contains("COMPUTER CONTROL (Silkwire Staging; Jason authorized this for you)") == true, "enabled teammates receive the COMPUTER capability")
+        check(claude.prompts.first?.contains("COMPUTER CONTROL (Silkwire Staging; the user authorized this for you)") == true, "enabled teammates receive the COMPUTER capability")
         check(claude.prompts.count == 2 && claude.prompts[1].contains("COMPUTER RESULT") && claude.prompts[1].contains("imagePixelsPerPoint"), "the host result returns to the same teammate")
         check(claude.images == [0, 1], "the screenshot is attached to the follow-up as an image")
         check(visible().last == "I can see the synthetic screen." && !visible().contains { $0.contains("<<COMPUTER") }, "the marker never appears in the transcript")
@@ -218,7 +218,7 @@ import CoreGraphics
 
         // 7. One teammate drives at a time; the other waits its turn.
         center.letThemDrive()
-        store.setOpenFloor(true)
+        store.setOpenFloor(true); store.setReadFirst(false)
         driver.maxActive = 0
         send("Both of you, click around.", to: "claude,codex", ["claude": [#"<<COMPUTER {"action":"click","x":1,"y":1}>>"#, #"<<COMPUTER {"action":"click","x":2,"y":2}>>"#, "Claude done."], "codex": [#"<<COMPUTER {"action":"click","x":3,"y":3}>>"#, #"<<COMPUTER {"action":"click","x":4,"y":4}>>"#, "Codex done."]])
         try await wait("open floor drive", seconds: 40) { !store.busy }
@@ -330,12 +330,12 @@ import CoreGraphics
         _ = await direct(["action": "shell", "command": "echo would-push > \(pushProbe.path)"], "claude") // sanity: shell lane works
         check(FileManager.default.fileExists(atPath: pushProbe.path), "the shell lane still runs ordinary commands")
         center.setConnection(AskFirstPolicy.server, connected: false)
-        let blocked = await direct(["action": "shell", "command": "ssh deploy@vps 'uptime'"], "claude")
+        let blocked = await direct(["action": "shell", "command": "ssh deploy@server 'uptime'"], "claude")
         check(blocked["ok"] as? Bool == false && blocked["disconnected"] as? String == AskFirstPolicy.server, "a disconnected server refuses ssh, with no command run")
         check(center.recent.first?.outcome == "refused" && center.recent.first?.rule == AskFirstPolicy.server, "the refusal is audited against the server connection")
         center.setConnection(AskFirstPolicy.server, connected: true)
         // With the server connected but no dedicated key, ssh is still refused (never Jason's key).
-        let noKey = await direct(["action": "shell", "command": "ssh deploy@vps 'uptime'"], "claude")
+        let noKey = await direct(["action": "shell", "command": "ssh deploy@server 'uptime'"], "claude")
         check(noKey["ok"] as? Bool == false && noKey["disconnected"] as? String == AskFirstPolicy.server, "ssh is refused until a dedicated agent key exists")
         center.createAgentKey()
         try await wait("agent key created", seconds: 20) { center.agentKey != nil }

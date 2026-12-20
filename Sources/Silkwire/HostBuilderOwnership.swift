@@ -10,6 +10,8 @@ import Foundation
     private(set) var inherited = false
     private(set) var lastExit: HostPhysicalExit?
     private(set) var admission: HostExecutionAdmission?
+    /// The Builder's own Stop (it cancels the executor), for the update window's Stop.
+    var onStop: (@MainActor () -> Void)?
     init(coordinator: HostExecutionCoordinator, conversationID: UUID,
          authorize: ((URL) async throws -> HostAuthorizedWorkspace)?,
          verifyExit: HostExitVerifier?) {
@@ -35,6 +37,14 @@ import Foundation
         } else {
             admission = try await coordinator.admit(operationID: operationID, conversationID: conversationID,
                 kind: .foregroundBuild, authorize: granted, mayOperate: mayOperate)
+            // Bound to this exact admission: once this Builder has moved on to another, a
+            // late Stop for this one does nothing.
+            let admitted = admission
+            admission?.onStop = { [weak self, weak admitted] in
+                guard let self, let admitted, self.admission === admitted else { return }
+                self.onStop?()
+            }
+            await coordinator.label(operationID, who: "Builder", what: source.lastPathComponent)
         }
         admission?.physicalEvidence.enableLocalTracking()
         admission?.retainSecurityScope(source)

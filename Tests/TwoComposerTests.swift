@@ -31,7 +31,7 @@ import AppKit
         let app = (try? String(contentsOfFile: "Sources/Silkwire/SilkwireApp.swift", encoding: .utf8)) ?? ""
         check(app.contains("store.setDraft($0, for: other.id)"), "the second writing space saves into its own conversation")
         check(app.contains("owner: other.id"), "the second writing space is bound to its own conversation")
-        check(app.contains("registerFlush: { [companionFlush] flush in companionFlush.flushes[other.id] = flush }"), "each companion writing space has its own flush, separate from the main draft")
+        check(app.contains("companionFlush.flushes[other.id] = flush") && app.contains("store?.paneComposerFlush =") && app.contains("companionFlush.flushes[id]?()"), "each companion writing space has its own flush, separate from the main draft")
         check(app.contains("companionFlush.flush()\n        guard store.canChangeConversation"), "sending from a companion column keeps every pending draft")
         check(app.contains("if store.conversation.id == id && store.canSend { store.send() }"), "send only goes to the conversation it was written in")
         check(app.contains("if leading { other(); self } else { self; other() }"), "columns keep their places when switching")
@@ -54,7 +54,7 @@ import AppKit
             check((try? store.addAttachment(shot, to: first)) != nil, "a screenshot attaches to the conversation beside you")
             check(store.conversations.first { $0.id == first }?.draftAttachments.count == 1, "it is kept with that conversation")
             check(store.conversation.id == second && store.conversation.draftAttachments.isEmpty, "the conversation you're in gets nothing extra")
-            let reopened = (try? Data(contentsOf: root.appendingPathComponent("workspace.json"))).flatMap { try? JSONDecoder().decode(ConversationWorkspace.self, from: $0) }
+            let reopened = try? JSONWorkspacePersister.load(from: root.appendingPathComponent("workspace.json"))
             check(reopened?.conversations.first { $0.id == first }?.draftAttachments.count == 1, "the screenshot is saved to disk with that conversation")
             for _ in 0..<5 { _ = try? store.addAttachment(shot, to: first) }
             check((try? store.addAttachment(shot, to: first)) == nil, "the six-attachment limit applies there too")

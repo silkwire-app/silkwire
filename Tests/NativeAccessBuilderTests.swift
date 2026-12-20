@@ -8,8 +8,34 @@ import Darwin
     var sendsInFlight = 0
     var overlappingSends = false
     var failAcknowledgment = false
-    init(edits: Bool = true) { self.edits = edits }
+    private let ownership: HostExecutionCoordinator
+    private let witnessRoot: URL
+    private let suppliesWitness: Bool
+    private var witness: HostLocalExecutionEvidence?
+    private var closed = false
+    private(set) var joinedWorkers = 0
+    private(set) var witnessedCleanup = false
+    private(set) var providerExitEvidence: String?
+    private static let providerFence = "Provider or remote work has no complete physical-exit witness."
+    init(edits: Bool = true, ownership: HostExecutionCoordinator, witnessRoot: URL, suppliesWitness: Bool = true) {
+        self.edits = edits; self.ownership = ownership; self.witnessRoot = witnessRoot; self.suppliesWitness = suppliesWitness
+    }
+    private var workerDirectory: URL { witnessRoot.appendingPathComponent("worktree") }
+    private var workerTemporary: URL { witnessRoot.appendingPathComponent("tmp") }
+    private var workerRepository: URL { witnessRoot.appendingPathComponent("repository") }
     func connect(_ identity: ProviderIdentity?, capabilities: String) async throws -> ProviderIdentity {
+        // The fixture really launches its response worker. Record the actual durable
+        // Builder attempt before any worker can run, exactly as the local executor does.
+        let records = try await ownership.storage.snapshot().filter(\.holdsResources)
+        guard records.count == 1, records[0].owner.kind == .foregroundBuild else { throw nativeFailure("Fixture requires one exact foreground admission") }
+        for directory in [witnessRoot, workerDirectory, workerTemporary, workerRepository] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        if suppliesWitness {
+            let evidence = HostLocalExecutionEvidence(identity: .init(records[0]), directory: witnessRoot, executionRoot: workerDirectory)
+            try evidence.bind(workspaceID: records[0].operationID, jobID: nil)
+            evidence.enableLocalTracking(); witness = evidence
+        }
         let result = ProviderIdentity(id:"fixture-builder",started:false,model:"fixture",runId:nil,requestId:nil,turnId:nil); self.identity = result; return result
     }
     func send(text: String, requestID: String, attachments: [Attachment], capabilities: String) async throws {
@@ -23,14 +49,55 @@ import Darwin
             let hash = (object["result"] as! [String:Any])["sha256"] as! String
             reply = "<<BUILDER_WRITE " + (try nativeJSON(["path":"greeting.swift","expectedSha256":hash,"content":"print(\"Hello, Jason!\")\n"])) + ">>"
         } else { reply = "Updated greeting. Tests have not run yet." }
-        eventHandler?(.replace(reply)); eventHandler?(.finished(status:"completed",message:nil))
+        let profile = NativeBuilder.commandSandbox(worktree: workerDirectory, temporary: workerTemporary, repository: workerRepository)
+        let worker = try await NativeProcess.run(executable: "/usr/bin/sandbox-exec", arguments: ["-p", profile, "/usr/bin/printf", "%s", reply],
+            directory: workerDirectory, environment: NativeBuilder.commandEnvironment(temporary: workerTemporary),
+            physicalEvidence: witness, sandboxedPrivate: true)
+        guard worker.exitCode == 0, !worker.truncated, worker.stdout == reply else { throw nativeFailure("Fixture response worker failed or changed its response") }
+        joinedWorkers += 1
+        eventHandler?(.replace(worker.stdout)); eventHandler?(.finished(status:"completed",message:nil))
         try await Task.sleep(nanoseconds:30_000_000)
         if failAcknowledgment { throw nativeFailure("Fixture late acknowledgment failure.") }
     }
     func stop() async throws {}
     func stopPrevious() async throws {}
-    func close() {}
+    func close() { closed = true }
     func connectionDetail() async throws -> ConnectionDetail { throw nativeFailure("Fixture") }
+
+    /// Test-only composition of two REAL local witnesses. The default Builder
+    /// verifier quite correctly refuses arbitrary providers. This fixture is a
+    /// closed local printf worker, so its complete coverage can be checked here.
+    /// Never clear/rewrite the product's invalidation or manufacture a positive verdict.
+    func verifyPhysicalExit(_ request: HostExitRequest) async -> HostPhysicalExit {
+        let productAnswer = await request.evidence.verify(request)
+        guard let witness, closed, sendsInFlight == 0, joinedWorkers == step, joinedWorkers > 0,
+              witness.identity == request.identity, request.jobID == nil, !request.inherited else {
+            return .unconfirmed(reason: "Fixture has no complete joined response-worker witness.")
+        }
+        let providerRequest = HostExitRequest(workspaceID: request.workspaceID, jobID: request.jobID, evidence: witness)
+        guard case .privateCleanup(let providerProof) = await witness.verify(providerRequest),
+              providerProof.identity == request.identity, providerProof.workspaceID == request.workspaceID, providerProof.jobID == request.jobID else {
+            return .unconfirmed(reason: "Fixture response-worker kernel cleanup did not verify this exact attempt.")
+        }
+        providerExitEvidence = providerProof.evidence
+        // Only the known provider coverage gap is covered by this independent
+        // witness. All other product invalidations remain a hard refusal.
+        guard case .unconfirmed(let reason) = productAnswer, reason == Self.providerFence else { return productAnswer }
+        do {
+            let registry = await ownership.storage.directory
+            guard let manifest = try HostPrivateCleanupStore(directory: registry).load(request.identity),
+                  manifest.sealed, manifest.disabledReason == Self.providerFence,
+                  manifest.workspaceID == request.workspaceID, manifest.jobID == request.jobID,
+                  let roots = manifest.roots, !roots.isEmpty, roots.count == manifest.tracked.count else {
+                return .unconfirmed(reason: "Fixture cannot establish complete sealed Builder command coverage.")
+            }
+            // The unchanged native scanner checks the real Builder command tree.
+            // No injected inspector, forged tokens, cleared flags or empty-scan stub.
+            let commandAnswer = await Task.detached { await HostPrivateExecutionCleanup().sweep(manifest) }.value
+            if case .privateCleanup = commandAnswer { witnessedCleanup = true }
+            return commandAnswer
+        } catch { return .unconfirmed(reason: "Fixture command witness unavailable: " + error.localizedDescription) }
+    }
 }
 @main struct NativeAccessBuilderTests {
     @MainActor static func main() async throws {
@@ -90,31 +157,48 @@ import Darwin
         let source = fixture.appendingPathComponent("builder-source"); try FileManager.default.createDirectory(at:source,withIntermediateDirectories:true)
         try Data("print(\"Hello\")\n".utf8).write(to:source.appendingPathComponent("greeting.swift"))
         let environment = ["PATH":"/usr/bin:/bin:/opt/homebrew/bin","HOME":NSHomeDirectory(),"GIT_CONFIG_GLOBAL":"/dev/null","GIT_CONFIG_NOSYSTEM":"1"]
-        for args in [["init"],["add","greeting.swift"],["-c","user.name=Fixture","-c","user.email=fixture@invalid.local","commit","-m","Fixture"]] {
+        for args in [["init"],["add","greeting.swift"],["-c","user.name=Fixture","-c","user.email=fixture@example.com","commit","-m","Fixture"]] {
             let result = try await NativeProcess.run(executable:"/usr/bin/git",arguments:args,directory:source,environment:environment)
             guard result.exitCode == 0 else { throw nativeFailure("Git fixture failed") }
         }
         var receipts: [[String:Any]] = []
-        let delayed = FixtureBuilderTransport()
-        let builder = NativeBuilder(onReceipt:{ receipts.append($0) },storageRoot:fixture.appendingPathComponent("runs"),makeTransport:{ delayed }, ownership: HostOwnershipDefault.coordinator)
+        let ownership = HostOwnershipDefault.coordinator
+        let delayed = FixtureBuilderTransport(ownership: ownership, witnessRoot: fixture.appendingPathComponent("response-witness"))
+        let builder = NativeBuilder(onReceipt:{ receipts.append($0) },storageRoot:fixture.appendingPathComponent("runs"),makeTransport:{ delayed }, ownership: ownership,
+            verifyPhysicalExit: { await delayed.verifyPhysicalExit($0) })
         await builder.start(source:source,task:"Change greeting to Hello, Jason!",build:"/usr/bin/true",test:"/usr/bin/grep -q 'Hello, Jason!' greeting.swift",edit:true)
         try check(!delayed.overlappingSends,"terminal event waits for send acknowledgment before continuation")
         let final = receipts.last ?? [:]
-        if final["status"] as? String != "review" { print(try nativeJSON(final)) }
+        print("WITNESSED RECEIPT: " + (try nativeJSON(final)))
+        print("WITNESSED PROVIDER EXIT: " + (delayed.providerExitEvidence ?? "missing"))
         try check(final["status"] as? String == "review","isolated edit reaches review")
+        try check(delayed.joinedWorkers == 3 && delayed.witnessedCleanup && final["physicalExitUnconfirmed"] as? Bool != true,
+                  "real response-worker and Builder command cleanup witnesses permit review")
+        try check(try await ownership.storage.snapshot().filter(\.holdsResources).isEmpty, "witnessed fixture releases its exact ownership admission")
+        guard let request = builder.physicalExitRequest else { throw nativeFailure("Missing exact physical-exit request") }
+        let wrongRun = HostExitRequest(workspaceID: UUID(), jobID: request.jobID, evidence: request.evidence)
+        try check(!(await delayed.verifyPhysicalExit(wrongRun)).permitsRelease, "fixture witness cannot release a different Builder run")
         try check(final["editingVerified"] as? Bool == true,"completed write plus diff evidence")
         try check(final["sourceUnchanged"] as? Bool == true,"source Git state unchanged")
-        try check((final["steps"] as? [[String:Any]])?.allSatisfy({ $0["status"] as? String == "passed" }) == true,"exact command results")
+        try check((final["steps"] as? [[String:Any]])?.count == 2
+                  && (final["steps"] as? [[String:Any]])?.allSatisfy({ $0["status"] as? String == "passed" }) == true,"exact command results")
         try check((final["diff"] as? String)?.contains("Hello, Jason!") == true,"actual diff evidence")
         try check(try String(contentsOf:source.appendingPathComponent("greeting.swift"),encoding:.utf8) == "print(\"Hello\")\n","original bytes preserved")
         if let path = final["worktreePath"] as? String { try check(FileManager.default.fileExists(atPath:URL(fileURLWithPath:path).deletingLastPathComponent().appendingPathComponent("receipt.json").path),"durable final receipt") }
-        let failedAck = FixtureBuilderTransport(); failedAck.failAcknowledgment = true
-        let rejectedAck = NativeBuilder(onReceipt:{ receipts.append($0) },storageRoot:fixture.appendingPathComponent("ack-runs"),makeTransport:{ failedAck }, ownership: HostOwnershipDefault.coordinator)
+        let failedAck = FixtureBuilderTransport(ownership: ownership, witnessRoot: fixture.appendingPathComponent("ack-witness")); failedAck.failAcknowledgment = true
+        let rejectedAck = NativeBuilder(onReceipt:{ receipts.append($0) },storageRoot:fixture.appendingPathComponent("ack-runs"),makeTransport:{ failedAck }, ownership: ownership,
+            verifyPhysicalExit: { await failedAck.verifyPhysicalExit($0) })
         await rejectedAck.start(source:source,task:"Reject late failed acknowledgment",build:"/usr/bin/true",test:"",edit:true)
         try check(receipts.last?["status"] as? String == "failed" && (receipts.last?["fileOperations"] as? [[String:Any]])?.isEmpty == true,"late failed acknowledgment cannot execute broker operation")
-        let noEdit = NativeBuilder(onReceipt:{ receipts.append($0) },storageRoot:fixture.appendingPathComponent("summary-runs"),makeTransport:{ FixtureBuilderTransport(edits:false) }, ownership: HostOwnershipDefault.coordinator)
+        try check(failedAck.joinedWorkers == 1 && failedAck.witnessedCleanup,
+                  "late acknowledgment scenario really ran its witnessed worker and released its admission")
+        let summary = FixtureBuilderTransport(edits: false, ownership: ownership, witnessRoot: fixture.appendingPathComponent("summary-witness"))
+        let noEdit = NativeBuilder(onReceipt:{ receipts.append($0) },storageRoot:fixture.appendingPathComponent("summary-runs"),makeTransport:{ summary }, ownership: ownership,
+            verifyPhysicalExit: { await summary.verifyPhysicalExit($0) })
         await noEdit.start(source:source,task:"Change greeting",build:"/usr/bin/true",test:"",edit:true)
         try check(receipts.last?["status"] as? String == "failed" && receipts.last?["editingVerified"] as? Bool == false,"agent summary is not edit evidence")
+        try check(summary.joinedWorkers == 1 && summary.witnessedCleanup,
+                  "summary-only scenario really ran its witnessed worker and released its admission")
         let verifier = NativeBuilder(onReceipt:{ receipts.append($0) },storageRoot:fixture.appendingPathComponent("boundary-runs"), ownership: HostOwnershipDefault.coordinator)
         await verifier.start(source:source,task:"Verify source boundary",build:"/usr/bin/touch '"+source.appendingPathComponent("escaped.txt").path+"'",test:"",edit:false)
         try check(receipts.last?["status"] as? String == "failed" && !FileManager.default.fileExists(atPath:source.appendingPathComponent("escaped.txt").path),"command sandbox denies original-source writes")
@@ -143,6 +227,25 @@ import Darwin
         try check(receipts.last?["status"] as? String == "stopped","Stop preserves terminal stopped receipt")
         try check((receipts.last?["steps"] as? [[String:Any]])?.count == 1,"Stop does not run later test command")
         if let childPID { try check(kill(childPID,0) != 0 && errno == ESRCH,"Stop terminates owned descendant process group") }
+        // Identical successful edit and actual response workers, but no kernel
+        // response-worker witness and NO custom exit verifier: the production fence wins.
+        let unwitnessedOwnership = HostExecutionCoordinator(directory: fixture.appendingPathComponent("unwitnessed-registry"))
+        let unwitnessed = FixtureBuilderTransport(ownership: unwitnessedOwnership, witnessRoot: fixture.appendingPathComponent("unwitnessed-response"), suppliesWitness: false)
+        let fencedBuilder = NativeBuilder(onReceipt: { receipts.append($0) }, storageRoot: fixture.appendingPathComponent("unwitnessed-runs"),
+            makeTransport: { unwitnessed }, ownership: unwitnessedOwnership)
+        await fencedBuilder.start(source: source, task: "An edit without a provider witness stays fenced", build: "/usr/bin/true", test: "/usr/bin/grep -q 'Hello, Jason!' greeting.swift", edit: true)
+        let fenced = receipts.last ?? [:]
+        print("UNWITNESSED RECEIPT: " + (try nativeJSON(fenced)))
+        try check(unwitnessed.joinedWorkers == 3 && fenced["executionStatus"] as? String == "review" && fenced["editingVerified"] as? Bool == true && fenced["sourceUnchanged"] as? Bool == true
+                  && (fenced["steps"] as? [[String: Any]])?.count == 2
+                  && (fenced["steps"] as? [[String: Any]])?.allSatisfy { $0["status"] as? String == "passed" } == true,
+                  "unwitnessed fixture genuinely completes its edit and both checks")
+        try check(fenced["status"] as? String == "needs-review" && fenced["physicalExitUnconfirmed"] as? Bool == true
+                  && fenced["physicalExitReason"] as? String == "Provider or remote work has no complete physical-exit witness.",
+                  "fixture without a physical-exit witness stays needs-review")
+        let held = try await unwitnessedOwnership.storage.snapshot().filter(\.holdsResources)
+        try check(held.count == 1 && held[0].operationID == (fenced["id"] as? String).flatMap(UUID.init(uuidString:)),
+                  "missing witness retains the exact durable ownership admission")
         print("\(passed) Native access/Builder checks passed. Fixture: \(fixture.path)")
     }
 }

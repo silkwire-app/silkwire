@@ -33,69 +33,91 @@ struct SilkwireWordmark: View {
     }
 }
 
+extension EnvironmentValues {
+    /// The fill for the system's filled buttons and segmented pickers, set wherever the accent is the
+    /// tint. Nil where the tint is another color (Staging's orange, Permissions' violet, the Mac's
+    /// own accent): those controls simply follow their tint.
+    @Entry var filledControlTint: Color? = nil
+}
+extension View {
+    /// Silkwire's accent as the tint, with the matching fill for filled controls (Beta 17).
+    func accentTint() -> some View { tint(SilkwireTheme.accent).environment(\.filledControlTint, SilkwireTheme.filledControl) }
+    /// For a `.borderedProminent` button or a `.segmented` picker: the fill above, where there is one.
+    func filledControl() -> some View { modifier(FilledControl()) }
+}
+private struct FilledControl: ViewModifier {
+    @Environment(\.filledControlTint) private var fill
+    func body(content: Content) -> some View {
+        if let fill { content.tint(fill) } else { content }
+    }
+}
+
 enum SilkwireTheme {
-    // Every color follows the window's appearance: Midnight when dark, Parchment when light.
-    private static func adaptive(_ pick: @escaping (ThemePalette) -> ThemeRGB, alpha: @escaping (ThemePalette) -> Double = { _ in 1 }) -> Color {
+    // Shared selectors for the workspace, its drawers and the native editors.
+    @ThemeColor(\.accent) static var accent
+    /// The fill behind white text where the accent is the tint (`accentTint`). Midnight's accent is a
+    /// light lavender, too pale for that, so there it is the purple of Silkwire's other filled
+    /// buttons (`primaryFill`). Parchment and Phosphor keep their accent.
+    @ThemeColor({ $0.isLight || $0.dark.usesAccentControls ? $0.accent : $0.dark.primaryFill }) static var filledControl
+    @ThemeColor(\.dark.question, light: 0x6a55a8) static var questionViolet
+    @ThemeColor(\.sidebar) static var sidebar
+    @ThemeColor(\.sidebarFloor) static var sidebarFloor
+    @ThemeColor(\.surface) static var surface
+    @ThemeColor(\.card) static var card
+    @ThemeColor(\.ink) static var ink
+    @ThemeColor(\.secondaryInk) static var inkSoft
+    @ThemeColor({ $0.isLight ? $0.secondaryInk : $0.dark.sectionTitle }) static var sectionTitle
+    @ThemeColor({ $0.isLight ? $0.ink : $0.border }, alpha: { $0.isLight ? $0.lineOpacity : 1 }) static var line
+    @ThemeColor(\.jasonBubble) static var jasonBubble
+    @ThemeColor(\.canvas) static var canvas
+    @ThemeColor(\.reading) static var reading
+    @ThemeColor({ $0.isLight ? $0.reading : $0.card }) static var futureDrawer
+    @ThemeColor(\.brandMark) static var brandMark
+    @ThemeColor(\.brandMark, alpha: { $0.isLight ? 1 : 0 }) static var brandMarkStroke
+    @ThemeColor(\.sendFill) static var sendFill
+    @ThemeColor(\.dark.sendInk, light: 0xffffff) static var sendInk
+    @ThemeColor({ $0.isLight ? $0.canvas : $0.accent }, alpha: { $0.isLight ? 1 : 0.022 }) static var canvasGlowLeading
+    @ThemeColor({ $0.isLight ? $0.canvas : $0.accent }, alpha: { $0.isLight ? 1 : 0.015 }) static var canvasGlowTrailing
+    @ThemeColor(\.agentBubble) static var agentBubble
+    @ThemeColor(\.bodyInk) static var bodyInk
+    @ThemeColor(\.userInk) static var userInk
+    @ThemeColor(\.stagingTint) static var stagingTint
+    // The orange window title and trust badge always identify Staging.
+    @ThemeColor({ $0.dark.usesAccentControls ? $0.accent : $0.stagingTint }) static var stagingControls
+    @ThemeColor(\.success) static var success
+    @ThemeColor(\.attention) static var attention
+    @ThemeColor({ $0.isLight ? $0.paperWhite : $0.well }, alpha: { $0.isLight ? 1 : 0.3 }) static var field
+    static var cardEdge: Color { line }
+    @ThemeColor(\.border, alpha: { $0.isLight ? 0 : 1 }) static var midnightEdge
+    @ThemeColor({ $0.isLight ? $0.ink : $0.sidebar }, alpha: { $0.isLight ? 0.018 * $0.washStrength : 1 }) static var panel
+    @ThemeColor({ $0.isLight ? $0.accent : $0.selectedRow }, alpha: { $0.isLight ? 0.10 : 1 }) static var selectedRow
+    @ThemeColor(\.dark.selectedEdge, alpha: { $0.isLight ? 0 : 1 }) static var selectedEdge
+    @ThemeColor({ $0.isLight ? $0.accent : $0.dark.accentCard }, alpha: { $0.isLight ? 0.07 : 1 }) static var northStarsFill
+    @ThemeColor({ $0.isLight ? $0.accent : $0.border }, alpha: { $0.isLight ? 0.25 : 1 }) static var northStarsEdge
+    @ThemeColor(\.card, alpha: { $0.isLight ? 0 : 1 }) static var columnFill
+    static var windowNSColor: NSColor { ThemePalette.adaptive(\.window) }
+    static var inkNSColor: NSColor { ThemePalette.adaptive(\.ink) }
+
+    private static func adaptive(_ pick: (ThemePalette) -> ThemeRGB, alpha: (ThemePalette) -> Double = { _ in 1 }) -> Color {
         Color(nsColor: ThemePalette.adaptive(pick, alpha: alpha))
     }
-    static let accent = adaptive { $0.accent }
-    static let sidebar = adaptive { $0.sidebar }
-    static let sidebarFloor = adaptive { $0.sidebarFloor }
-    static let surface = adaptive { $0.surface }
-    static let card = adaptive { $0.card }
-    static let ink = adaptive { $0.ink }
-    static let inkSoft = adaptive { $0.secondaryInk }
-    /// Hairlines: ink at low opacity on Parchment, the style guide's #29292f on Midnight.
-    static let line = adaptive({ $0.isLight ? $0.ink : $0.border }, alpha: { $0.isLight ? $0.lineOpacity : 1 })
-    static func well(_ opacity: Double) -> Color { adaptive({ $0.well }, alpha: { opacity * $0.wellStrength }) }
+    static func well(_ opacity: Double) -> Color { adaptive(\.well, alpha: { opacity * $0.wellStrength }) }
     static func shade(_ white: Double) -> Color { adaptive { $0.shade(white) } }
-    static let jasonBubble = adaptive { $0.jasonBubble }
-    static let canvas = adaptive { $0.canvas }
-    static let reading = adaptive { $0.reading }
-    static let brandMark = adaptive { $0.brandMark }
-    // Parchment only: a hairline stroke gives Ari's fine legs more presence at sidebar size.
-    static let brandMarkStroke = adaptive({ $0.brandMark }, alpha: { $0.isLight ? 1 : 0 })
-    static let sendFill = adaptive { $0.sendFill }
-    // Midnight keeps its soft violet glow at the conversation edges; Parchment stays an even canvas.
-    static let canvasGlowLeading = adaptive({ $0.isLight ? $0.canvas : $0.accent }, alpha: { $0.isLight ? 1 : 0.022 })
-    static let canvasGlowTrailing = adaptive({ $0.isLight ? $0.canvas : $0.accent }, alpha: { $0.isLight ? 1 : 0.015 })
-    // Agent bubbles: a warm sheet on the Parchment canvas, the classic faint tint on Midnight.
-    static let agentBubble = adaptive { $0.agentBubble }
-    static let bodyInk = adaptive { $0.bodyInk }
-    static let stagingTint = adaptive { $0.stagingTint }
-    static let success = adaptive { $0.success }
-    static let attention = adaptive { $0.attention }
-    /// Fields, code and quotes: near-white on Parchment, a dark inset on Midnight.
-    static let field = adaptive({ $0.isLight ? $0.paperWhite : $0.well }, alpha: { $0.isLight ? 1 : 0.3 })
-    /// Parchment cards, columns and fields get a hairline edge; Midnight relies on fill steps.
-    /// Midnight cards now carry the style guide's #29292f edge too (Nov 2).
-    static let cardEdge = adaptive({ $0.isLight ? $0.ink : $0.border }, alpha: { $0.isLight ? $0.lineOpacity : 1 })
-    /// An edge drawn on Midnight only (Parchment panels stay borderless where they were).
-    static let midnightEdge = adaptive({ $0.border }, alpha: { $0.isLight ? 0 : 1 })
-    /// The sidebar's open-project panel: a faint wash on Parchment, #151519 on Midnight.
-    static let panel = adaptive({ $0.isLight ? $0.ink : $0.card }, alpha: { $0.isLight ? 0.018 * $0.washStrength : 1 })
-    /// The selected conversation row: accent tint on Parchment, #212127 on Midnight.
-    static let selectedRow = adaptive({ $0.isLight ? $0.accent : $0.selectedRow }, alpha: { $0.isLight ? 0.10 : 1 })
-    /// Rows and cards inside Alexandria and Future: the same fill as chat bubbles on Midnight,
-    /// the existing faint wash at the given strength on Parchment.
-    static func tile(_ opacity: Double) -> Color { adaptive({ $0.isLight ? $0.ink : $0.agentBubble }, alpha: { $0.isLight ? opacity * $0.washStrength : 1 }) }
-    /// A teammate's chip background (solid on Midnight, a tint of their color on Parchment).
+    static func wash(_ opacity: Double) -> Color { adaptive(\.ink, alpha: { opacity * $0.washStrength }) }
+    static func fieldFill(_ opacity: Double) -> Color { adaptive({ $0.isLight ? $0.ink : $0.dark.field }, alpha: { $0.isLight ? opacity * $0.washStrength : 1 }) }
+    static func tile(_ opacity: Double) -> Color { adaptive({ $0.isLight ? $0.ink : $0.dark.raised }, alpha: { $0.isLight ? opacity * $0.washStrength : 1 }) }
     static func chipFill(_ name: String) -> Color { adaptive({ $0.chipFill(name) ?? $0.identity(name) }, alpha: { $0.chipFill(name) == nil ? 0.16 : 1 }) }
-    /// A teammate's chip border: their full color on Midnight, a soft one on Parchment.
-    /// Future's North Stars box: accent-tinted on Parchment, the shared card look on Midnight.
-    static let northStarsFill = adaptive({ $0.isLight ? $0.accent : $0.agentBubble }, alpha: { $0.isLight ? 0.07 : 1 })
-    static let northStarsEdge = adaptive({ $0.isLight ? $0.accent : $0.border }, alpha: { $0.isLight ? 0.25 : 1 })
-    /// Every open room's column: the chat surface (#151519) on Midnight, the existing inset on Parchment.
-    static let columnFill = adaptive({ $0.isLight ? $0.well : $0.surface }, alpha: { $0.isLight ? 0.06 * $0.wellStrength : 1 })
     static func chipStroke(_ name: String) -> Color { adaptive({ $0.identity(name) }, alpha: { $0.isLight ? 0.4 : 0.9 }) }
-    static let windowNSColor = ThemePalette.adaptive { $0.window }
-    static let inkNSColor = ThemePalette.adaptive { $0.ink }
-    // A faint panel tint: white on Midnight, ink on Parchment.
-    static func wash(_ opacity: Double) -> Color { adaptive({ $0.ink }, alpha: { opacity * $0.washStrength }) }
-    private static let identityColors: [String: Color] = Dictionary(uniqueKeysWithValues: ThemePalette.midnight.identities.keys.map { name in (name, adaptive { $0.identity(name) }) })
-    static func identity(_ name: String) -> Color { identityColors[name] ?? ink }
+    private static let identityColors = Dictionary(uniqueKeysWithValues: ThemePalette.midnight.identities.keys.map { seat in
+        (seat, ThemeColor { $0.identity(seat: seat) })
+    })
+    /// A stored author, display name or seat ID: colored by seat, so renames keep their color.
+    static func identity(_ name: String) -> Color { identity(seat: ThemePalette.seatKey(name)) }
+    static func identity(seat: String) -> Color {
+        identityColors[seat]?.wrappedValue ?? (RemoteOpenClawCatalog.records.dropFirst().contains { $0.agent == seat } ? adaptive { $0.identity(seat: seat) } : ink)
+    }
     static func project(_ key: String) -> Color {
-        switch key { case "mint": return identity("Codex"); case "peach": return identity("Claude"); case "blue": return adaptive { $0.projectBlue }; case "silver": return identity("Jason"); default: return accent }
+        switch key { case "mint": return identity(seat: "codex"); case "peach": return identity(seat: "claude"); case "blue": return adaptive { $0.projectBlue }; case "silver": return identity(seat: TeammateAuthors.userSeat); default: return accent }
     }
 }
 /// One card look everywhere: fill, 12 pt corners, 16 pt padding, hairline edge on Parchment only.
@@ -120,11 +142,17 @@ struct ResultPill: View {
             .background(color.opacity(0.14), in: Capsule())
     }
 }
+/// A face for a name: a teammate's avatar (TeammateLogoAvatar: own picture, else company mark)
+/// when the name is a teammate's, otherwise the letter (Silkwire, Builder, background results).
 struct InitialCircle: View {
     let name: String
     var size: CGFloat = 26
     var body: some View {
-        Text(String(name.prefix(1))).font(.system(size: size * 0.47, weight: .semibold))
+        if let agent = TeammateAuthors.agent(for: name) { TeammateLogoAvatar(agent: agent, name: name, size: size) }
+        else { letter }
+    }
+    private var letter: some View {
+        Text(String(TeammateAuthors.label(name).prefix(1))).font(.system(size: size * 0.47, weight: .semibold))
             .foregroundStyle(SilkwireTheme.identity(name))
             .frame(width: size, height: size)
             .background(SilkwireTheme.chipFill(name), in: Circle())
@@ -216,8 +244,31 @@ enum TranscriptFlow {
     static func isHeld(_ author: String, state: String, agentNames: Set<String>, text: String = "") -> Bool {
         guard agentNames.contains(author) else { return false }
         if state == "queued" { return true }
-        if state == "streaming" { return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if state == "streaming" { return couldStillBePass(text) }
         return false
+    }
+    /// A reply still arriving that is empty or only the start of a bare PASS ("P", "Pa", "PASS")
+    /// gets no bubble yet: a Pass is never given space it then takes back (Jason, Nov 14).
+    /// A real reply shows as soon as its words go past that, e.g. "Passing along…".
+    static func couldStillBePass(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).uppercased()
+        return t.isEmpty || "PASS".hasPrefix(t)
+    }
+    /// A reply takes its place when its first words arrive, not when it was asked for. Long
+    /// work no longer grows out of the top of the column above everything said since (Jason).
+    /// A reply that resumes after a tool does the same with its first new words (`resumed`): the whole
+    /// message moves, opening words included. With nothing newer below it, it keeps the time its
+    /// opening words were shown.
+    static func placeFirstWords(_ messages: inout [Message], at index: Int, agentNames: Set<String>, now: Date = Date(), resumed: Bool = false) {
+        guard messages.indices.contains(index), !messages[index].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if !resumed { messages[index].createdAt = now }
+        // A reply showing only a refusal is on the page too.
+        let newerRow = messages[(index + 1)...].contains {
+            $0.workspaceNotice != nil || !isEmptyPending($0.author, text: $0.text, state: $0.state, attachments: $0.attachments?.count ?? 0, agentNames: agentNames)
+        }
+        guard newerRow else { return }
+        messages[index].createdAt = now
+        messages.append(messages.remove(at: index))
     }
     /// Speaking order: rows already on screen when the conversation opened keep their saved
     /// order; every row that appears later goes below them in the order it first appeared.
@@ -226,39 +277,6 @@ enum TranscriptFlow {
         let earlier = items.filter { revealed[id($0)] == nil }
         let later = items.filter { revealed[id($0)] != nil }.sorted { revealed[id($0)]! < revealed[id($1)]! }
         return earlier + later
-    }
-    /// One speaker at a time (Jason, Nov 2): replies get the floor in the order their first
-    /// words arrived. Finished replies show; the first still-typing one shows live; every
-    /// reply after it waits, buffered, until the one before it finishes.
-    static func floorHolders(_ order: [UUID], typing: Set<UUID>) -> (shown: Set<UUID>, waiting: [UUID]) {
-        var shown = Set<UUID>(), waiting: [UUID] = [], blocked = false
-        for id in order {
-            if blocked { waiting.append(id); continue }
-            shown.insert(id)
-            if typing.contains(id) { blocked = true }
-        }
-        return (shown, waiting)
-    }
-    /// Puts replies in the order they started speaking, without moving anything else
-    /// (Jason's own messages keep their places). With `group` (a reply's request), replies
-    /// only trade places with replies to the same message: talk any time can have two of
-    /// Jason's messages live at once, and an answer must never move above the message it
-    /// answers.
-    static func speakingOrder<T>(_ items: [T], id: (T) -> UUID, seq: [UUID: Int], group: ((T) -> String?)? = nil) -> [T] {
-        let slots = items.indices.filter { seq[id(items[$0])] != nil }
-        var out = items
-        var buckets: [String: [Int]] = [:], keys: [String] = []
-        for slot in slots {
-            let key = group?(items[slot]) ?? ""
-            if buckets[key] == nil { keys.append(key) }
-            buckets[key, default: []].append(slot)
-        }
-        for key in keys {
-            let positions = buckets[key]!
-            let sorted = positions.map { items[$0] }.sorted { seq[id($0)]! < seq[id($1)]! }
-            for (slot, item) in zip(positions, sorted) { out[slot] = item }
-        }
-        return out
     }
     /// Visible ids that are new since the baseline and have no place yet, in saved order.
     static func newlyVisible(_ visible: [UUID], baseline: Set<UUID>, revealed: [UUID: Int]) -> [UUID] {
@@ -313,15 +331,20 @@ struct AgentStatus: View {
     let seat: Seat
     var reduceMotion: Bool
     var compact = false
-    private var light: Color { seat.state == "connected" ? Color(red: 0.40, green: 0.77, blue: 0.57) : seat.state == "needsStop" || seat.state == "connecting" ? .orange : .gray }
+    private var light: Color { seat.state == "connected" ? Color(red: 0.40, green: 0.77, blue: 0.57) : seat.state == "needsStop" || seat.state == "connecting" ? .orange : seat.state == "disconnected" ? .red : .gray }
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { timeline in
-            HStack(spacing: 6) {
-                if seat.active { WorkingSpider(reduceMotion: reduceMotion) }
-                else { Circle().fill(light).frame(width: 5, height: 5).padding(.horizontal, 4) }
-                Text(text(at: timeline.date)).font(.system(size: compact ? 10 : 11)).foregroundStyle(seat.active ? SilkwireTheme.accent : Color.secondary).lineLimit(1)
-            }.help(seat.message + (seat.model.isEmpty ? "" : " · " + seat.model))
-        }
+        HStack(spacing: 6) {
+            if seat.active { WorkingSpider(reduceMotion: reduceMotion) }
+            else { Circle().fill(light).frame(width: 5, height: 5).padding(.horizontal, 4) }
+            // Only the words tick, and only while there is a time to count (typing-smooth): an
+            // idle line ("Ready") said the same thing every second and redrew every second.
+            if seat.active {
+                TimelineView(.periodic(from: .now, by: 1)) { timeline in label(text(at: timeline.date)) }
+            } else { label(text(at: Date())) }
+        }.help(seat.message + (seat.model.isEmpty ? "" : " · " + seat.model))
+    }
+    private func label(_ words: String) -> some View {
+        Text(words).font(.system(size: compact ? 10 : 11)).foregroundStyle(seat.active ? SilkwireTheme.accent : Color.secondary).lineLimit(1)
     }
     private func text(at now: Date) -> String {
         if seat.active {
@@ -366,7 +389,49 @@ enum SilkwireReadingType {
 }
 
 /// Holds the latest transcript row frames without being SwiftUI state.
-final class TranscriptFrameBox { var frames: [UUID: CGRect] = [:]; var viewport: CGFloat = 0 }
+final class TranscriptFrameBox {
+    var frames: [UUID: CGRect] = [:]; var viewport: CGFloat = 0
+    /// Where this column's transcript sits in the window (left edge), for the blank-chat recorder.
+    var columnX: CGFloat = 0
+    /// A one-point view inside the transcript's scroll view (Staging only), so the blank-chat
+    /// recorder can read the real scroll offset and document height when something happens.
+    weak var probe: NSView?
+    /// A view inside the transcript's scroll view, so a held place can be scrolled back in the same
+    /// layout that moved it (RoomUI.settlePlace).
+    weak var handle: NSView?
+    /// The scrolled content's own frame travels with the rows' frames, under an id no message has.
+    static let content = UUID()
+    /// Where the content's top was measured (negative once scrolled).
+    private var contentY: CGFloat?
+    /// A scroll made here (ReplyPlace) that SwiftUI may not have measured yet: the content top it still
+    /// reports, and where the scroll view really is. SwiftUI can lay out again from the old position.
+    private var unmeasured: (contentY: CGFloat, clip: CGFloat)?
+    static func clipY(_ scroll: NSScrollView) -> CGFloat { scroll.contentView.bounds.minY + scroll.contentInsets.top }
+
+    /// Takes a measured layout: the rows' frames, and the content's own.
+    func measured(_ measured: [UUID: CGRect]) {
+        var rows = measured
+        contentY = rows.removeValue(forKey: Self.content)?.minY
+        frames = rows
+        guard let late = unmeasured else { return }
+        guard let contentY, abs(contentY - late.contentY) < 0.5, let scroll = handle?.enclosingScrollView, abs(Self.clipY(scroll) - late.clip) < 0.5 else { unmeasured = nil; return }
+        shift(by: -late.clip - contentY)
+    }
+    /// The scroll view was just moved to `clip`: the rows are where that puts them.
+    func scrolled(to clip: CGFloat) {
+        guard let contentY else { return }
+        // A layout from the last scroll here that was still unmeasured has been shifted once already.
+        let shown = unmeasured.map { -$0.clip } ?? contentY
+        unmeasured = abs(contentY + clip) < 0.5 ? nil : (contentY, clip)
+        shift(by: -clip - shown)
+    }
+    private func shift(by y: CGFloat) { frames = frames.mapValues { $0.height > 0 ? $0.offsetBy(dx: 0, dy: y) : $0 } }
+}
+struct TranscriptScrollHandle: NSViewRepresentable {
+    let box: TranscriptFrameBox
+    func makeNSView(context: Context) -> NSView { let view = PassThroughView(); box.handle = view; return view }
+    func updateNSView(_ view: NSView, context: Context) { if box.handle !== view { box.handle = view } }
+}
 
 extension TranscriptFlow {
     enum FirstReplyScroll: Equatable { case bottom, top }
@@ -393,6 +458,9 @@ extension TranscriptFlow {
     /// most every glideInterval ms, each easing over glideDuration seconds.
     static let glideInterval = 350
     static let glideDuration = 0.6
+    /// Fixed empty strip under the last bubble (plus the list's 18pt bottom padding), tall
+    /// enough that following parks the newest text above the floating Last read button.
+    static let landingStrip: CGFloat = 46
     static func isAtEnd(contentEnd: CGFloat, viewport: CGFloat, tolerance: CGFloat = 4) -> Bool {
         contentEnd <= viewport + tolerance
     }

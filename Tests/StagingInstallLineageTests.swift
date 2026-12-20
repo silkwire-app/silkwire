@@ -121,10 +121,18 @@ private let files = FileManager.default
             check(found, "A \(label): the installer's workload is a chain that forks its successor and exits at once\(pace == "0" ? "" : " every 30 ms") (no process of it outlives one hand-off), and it keeps running after the installer was SIGKILLed")
             var reasons: [String] = [], released: String?
             let until = Date().addingTimeInterval(8)
+            // Single passes (round 4: `recoverInterrupted` retries a chain link, an ambiguous
+            // orphan, for up to 20 s, so it alone would fit only one check in this window).
             while Date() < until {
-                let results = await lane.recoverInterrupted()
+                let results = await lane.recoverPass()
                 if let evidence = releasedEvidence(results, crash.operation) { released = evidence; break }
                 if let reason = retainedReason(results, crash.operation) { reasons.append(reason) }
+            }
+            // The full retrying recovery, as admission and the update window run it, holds too.
+            if released == nil {
+                let series = await lane.recoverInterrupted()
+                if let evidence = releasedEvidence(series, crash.operation) { released = evidence }
+                else if let reason = retainedReason(series, crash.operation) { reasons.append(reason) }
             }
             let stillRunning = !fixtureProcesses().isEmpty
             let held = await stillHeld(crash.operation)

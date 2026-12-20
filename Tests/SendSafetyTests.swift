@@ -35,7 +35,7 @@ final class WriteGate: @unchecked Sendable {
         let value = identity ?? ProviderIdentity(id: UUID().uuidString, started: false); self.identity = value; return value
     }
     func send(text: String, requestID: String, attachments: [Attachment], capabilities: String) async throws {
-        let saved = (try? Data(contentsOf: library.appendingPathComponent("workspace.json"))).flatMap { try? JSONDecoder().decode(ConversationWorkspace.self, from: $0) }
+        let saved = try? JSONWorkspacePersister.load(from: library.appendingPathComponent("workspace.json"))
         let submitted = saved?.conversations.flatMap(\.messages).first { $0.author == "Jason" && $0.requestId?.lowercased() == requestID.lowercased() }
         let stored = submitted.map { !$0.text.isEmpty && text.contains($0.text) } ?? false
         dispatched.append((text, stored))
@@ -67,7 +67,7 @@ final class WriteGate: @unchecked Sendable {
             while Date().timeIntervalSince(start) < seconds { try await Task.sleep(for: .milliseconds(50)); ticks += 1 }
             return ticks
         }
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-send-safety-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("silkwire-send-safety-" + UUID().uuidString)
         let stage = WorkspaceEnvironment(staging: true, library: root.appendingPathComponent("Staging"))
         let library = root.appendingPathComponent("library")
         try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
@@ -180,6 +180,10 @@ final class WriteGate: @unchecked Sendable {
         try check(store.conversation.draft == "This save will fail" && store.storageError != nil, "failed save keeps the draft and pauses sending with a reason")
         store.disconnect()
         let queueLibrary = root.appendingPathComponent("failed-addition")
+        // A brand-new library starts with no teammates (Nov 15), so this one is written with the same Project.
+        try FileManager.default.createDirectory(at: queueLibrary, withIntermediateDirectories: true)
+        var queueRoom = Conversation(); queueRoom.projectID = project.id; queueRoom.title = "Failed addition"
+        try JSONEncoder().encode(ConversationWorkspace(activeID: queueRoom.id, conversations: [queueRoom], projects: [project])).write(to: queueLibrary.appendingPathComponent("workspace.json"))
         var queueTransports: [String: DispatchRecordingTransport] = [:]
         let queueStore = ConversationStore(directory: queueLibrary, transportFactory: { agent, _ in
             let value = DispatchRecordingTransport(agent, library: queueLibrary); queueTransports[agent] = value; return value

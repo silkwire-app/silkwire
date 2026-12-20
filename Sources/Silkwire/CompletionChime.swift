@@ -49,7 +49,7 @@ enum CompletionChime {
     }
     /// Fail closed for command-line tests, verification bundles and automation.
     static func audible(bundleID: String?, environment: [String: String], isolated: Bool) -> Bool {
-        guard !isolated, ["app.silkwire.staging", "app.silkwire.native.ready.preview"].contains(bundleID ?? "") else { return false }
+        guard !isolated, ["app.silkwire.staging", "app.silkwire.mac", "app.silkwire.native.ready.preview"].contains(bundleID ?? "") else { return false }
         return !["SILKWIRE_ACCEPTANCE", "SILKWIRE_STAGING_CHECK", "SILKWIRE_COMMAND_SANDBOX", "SILKWIRE_TESTING", "XCTestConfigurationFilePath", "CI"].contains { environment[$0] != nil }
     }
 }

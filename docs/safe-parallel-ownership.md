@@ -121,3 +121,40 @@ one job or record. Process-exit proof is still outside Codex's work.
 - **Places still fill.** With the default verifier, each finished workspace or job keeps its
   place. After four, every begin is refused with the reason until Release (with real
   verification) frees one.
+
+
+## Holds across a Mac restart
+
+No process outlives the macOS boot it started in, so held work from an earlier boot cannot
+still be running. The question is only which boot the work ran in, and the answer must come
+from the work's OWNER, not from when some file was last written (update-holds-1).
+
+- **`work-notes.json`** (beside the ledger, under its lock; older builds never read or write it)
+  keeps, per held operation:
+  - `ownerBoot`: the `kern.bootsessionuuid` the owning Silkwire process saved when it reserved
+    the work (`reserve` and `reserveExclusive`). Every worker that process started ran in that
+    boot. This is the evidence.
+  - `seenBoot`: the boot in which a sweep first found the hold with no boot record at all. It
+    proves only that the work existed by then, so it can free the hold after a later restart.
+  - `who` / `what`: names for people ("Claude", "Grok diagnostic").
+- **`boot-stamps.json`** (legacy) is still written for older builds, which rely on it. Older
+  builds wrote it both when work started and when a sweep first saw it, so an entry there never
+  says which. An entry naming an earlier boot still frees the hold; one naming the current boot is
+  ambiguous.
+- **The sweep** (once per launch, and before every update check) frees a hold when `ownerBoot` is
+  an earlier boot, or, for holds with no `ownerBoot`, when `seenBoot` or the legacy stamp is.
+  `ownerBoot` wins when present: a legacy stamp rewritten after a restart can't keep a hold whose
+  owner recorded an earlier boot, and a legacy stamp can't free one whose owner recorded this boot.
+  Freed holds become `abandoned`, never `finished`, and each is appended to `cleared-holds.log`
+  with the reason. Exclusive (install) holds are included now: their file repair is driven by the
+  installer's own progress marker, which the sweep never touches.
+- **Never evidence:** a date, a PID, or any process lookup for work from another boot. Kernel
+  unique IDs, PIDs and PID versions all start over at every boot. Private-cleanup manifests and
+  install journals now record their boot (`bootSession`). Recovery never inspects, waits on or
+  signals identities saved in another boot, or in a manifest from an older build that didn't say
+  (unless this very process saved it).
+- **The update's blocker check** (`UpdateBlockerCheck`) classifies each remaining hold as still
+  running (its exact owner process is alive in this boot), proved stopped, or needs recovery,
+  with the reason. See docs/staging-install-exclusive.md, "Before an update".
+
+Holds that leak during a session stay until Release or the next restart.

@@ -10,7 +10,7 @@ import SwiftUI
             if value { print("PASS " + label) } else { failures += 1; print("FAIL " + label) }
         }
         let suite = "Silkwire.AlexandriaPresentationTests." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = IsolatedDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let state = AlexandriaState(defaults: defaults)
         let a = UUID(), b = UUID(), shot = UUID(), project = UUID()
@@ -53,7 +53,8 @@ import SwiftUI
         check(state.screen == .section(.shared), "closing a manually expanded list preserves that list")
 
         let threshold = AlexandriaReaderLayout.contentsWidth + 1 + AlexandriaReaderLayout.minimumPageWidth
-        check(threshold == 681, "contents reserve 220 points plus divider and a readable 460-point page")
+        // Alexandria cleanup (Nov 23): the rail widened from 220 to 300 so whole headings show.
+        check(threshold == 761, "contents reserve 300 points plus divider and a readable 460-point page")
         check(AlexandriaReaderLayout.showsContents(availableWidth: threshold), "contents appear at the exact content-width boundary")
         check(!AlexandriaReaderLayout.showsContents(availableWidth: threshold - 0.5), "fractionally narrow readers use the compact contents route")
         check(AlexandriaReaderLayout.showsContents(availableWidth: 780), "the screenshot-sized reading area can show the left contents sidebar")
@@ -61,13 +62,16 @@ import SwiftUI
         check(!AlexandriaReaderLayout.showsContents(availableWidth: -1) && !AlexandriaReaderLayout.showsContents(availableWidth: 0), "invalid or empty widths never squeeze in contents")
         let view = try String(contentsOfFile: "Sources/Silkwire/AlexandriaView.swift", encoding: .utf8)
         let app = try String(contentsOfFile: "Sources/Silkwire/SilkwireApp.swift", encoding: .utf8)
-        check(app.components(separatedBy: "surface: .reader").count - 1 == 1, "source contract: exactly one app host explicitly owns the reader")
-        check(view.contains("var surface: AlexandriaSurface = .browser"), "source contract: docks, drawers, Below and Peek default to browsers")
+        // Panels 1 (Nov 24): Peek, Dock, Drawer, Below and Full are gone. One host, the drawer, reads pages itself.
+        let drawer = try String(contentsOfFile: "Sources/Silkwire/PanelDrawer.swift", encoding: .utf8)
+        check(!app.contains("AlexandriaPanel(") && drawer.components(separatedBy: "AlexandriaPanel(").count - 1 == 1, "source contract: exactly one app host, the drawer, owns the reader")
+        check(view.contains("var surface: AlexandriaSurface = .reader"), "source contract: the drawer reads pages itself (no browser-only Dock, Drawer, Below or Peek host)")
         check(view.contains("if surface == .browser && state.reading") && view.contains("ScrollView { homeView.padding(16) }"), "source contract: browser Welcome overrides page, history, screenshot and editor dispatch")
-        check(view.contains("if !compact, displayScreen != .home") && view.contains("switch displayScreen"), "source contract: browser breadcrumbs and back controls match its displayed screen")
+        check(view.contains("if displayScreen != .home") && view.contains("switch displayScreen"), "source contract: browser breadcrumbs and back controls match its displayed screen")
         check(view.contains("AlexandriaReaderLayout.showsContents(availableWidth: geometry.size.width)"), "source contract: actual available width decides contents, not text's intrinsic ideal width")
         check(view.contains("if fits && contentsVisible") && view.contains("contentsVisible.toggle()"), "source contract: the left contents sidebar is visible by default and can be toggled")
-        check(view.contains(".popover(isPresented: $contentsPopover") && view.contains("contentsMenu(current)"), "source contract: narrow readers retain both folder sidebar popover and quick page menu")
+        // Alexandria cleanup: the narrow reader opens "On this page" or "Browse" as a popover (the quick page menu is gone).
+        check(view.contains(".popover(isPresented: $contentsPopover") && view.contains("railButton(\"On this page\"") && view.contains("railButton(\"Browse\""), "source contract: narrow readers open On this page or Browse in a popover")
         check(view.contains("state.go(.page(id)); contentsPopover = false"), "source contract: selecting a page dismisses compact contents")
         check(view.contains(".frame(width: AlexandriaReaderLayout.contentsWidth)"), "source contract: rendered contents width matches its layout budget")
         print("AlexandriaPresentationTests: \(checks) checks, \(failures) failures; state and source contracts, not rendered UI")

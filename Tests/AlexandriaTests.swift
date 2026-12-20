@@ -94,7 +94,7 @@ import Foundation
 
         // Drafts survive quitting.
         let suite = "silkwire.alexandria.tests." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = IsolatedDefaults(suiteName: suite)!
         let draftID = UUID()
         do { let state = AlexandriaState(defaults: defaults); state.drafts[draftID] = .init(projectID: nil, title: "Half-written", body: "Keep me", section: "shared", baseRevision: nil) }
         let reopened = AlexandriaState(defaults: defaults)

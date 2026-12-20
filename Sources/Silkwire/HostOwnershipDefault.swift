@@ -18,16 +18,17 @@ import Foundation
         #if SILKWIRE_TEST_HARNESS
         return HostExecutionCoordinator(directory: testRegistry)
         #else
+        if WorkspaceEnvironment.current.remoteTest { return HostExecutionCoordinator(directory: WorkspaceEnvironment.current.library.appendingPathComponent("Host Ownership")) }
         return .application
         #endif
     }()
     #if SILKWIRE_TEST_HARNESS
-    /// One private registry per test process, removed when the process exits.
+    /// One private registry per test process, inside its synthetic root (TestIsolation). The runner
+    /// owns that root's lifetime, so nothing here removes it.
     nonisolated static let testRegistry: URL = {
-        let root = try! NativeTemporaryDirectory.createWorkspace()
-        testRegistryRoot = root.path
-        atexit { if let path = HostOwnershipDefault.testRegistryRoot { try? FileManager.default.removeItem(atPath: path) } }
-        return root.appendingPathComponent("host-ownership")
+        let library = TestIsolation.place(.library)
+        testRegistryRoot = library.path
+        return TestIsolation.admit(library.appendingPathComponent("Host Ownership"), "Host Ownership")
     }()
     nonisolated(unsafe) static var testRegistryRoot: String?
     #endif

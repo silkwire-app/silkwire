@@ -5,6 +5,9 @@ import Foundation
 // own synthetic native library; real-provider checks are explicitly selected.
 // Pure path regression checks (no app launch or test-library writes):
 //   swift Scripts/verify.swift --self-test
+// --offscreen keeps every window of the verification app off every screen and never makes it
+// the active app (AgentTestOffscreen), e.g. swift Scripts/verify.swift --offscreen design-connections
+// --keep-going runs every named mode even after one fails, then exits 1 if any failed.
 func verificationFailure(_ code: Int, _ message: String) -> NSError {
     NSError(domain: "Silkwire.Verify", code: code, userInfo: [NSLocalizedDescriptionKey: message])
 }
@@ -52,7 +55,10 @@ if requested == ["--self-test"] {
 let files = FileManager.default
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 let app = root.appendingPathComponent("output/verification/Silkwire Verification.app")
-let modes = requested.isEmpty ? ["performance", "performance-reopen", "composer"] : requested
+let offscreen = requested.contains("--offscreen"), keepGoing = requested.contains("--keep-going")
+let named = requested.filter { $0 != "--offscreen" && $0 != "--keep-going" }
+var failedModes: [String] = []
+let modes = named.isEmpty ? ["performance", "performance-reopen", "composer"] : named
 do {
     guard files.fileExists(atPath: app.path) else { throw verificationFailure(1, "Build verification bundle first: swift Scripts/build.swift --verification") }
     // Never put test data under root/output: broker worktrees can be inside the
@@ -67,7 +73,8 @@ do {
         let receipt = data.appendingPathComponent(name)
         if files.fileExists(atPath: receipt.path) { try files.moveItem(at: receipt, to: data.appendingPathComponent("\(UUID().uuidString)-\(name)")) }
         let job = Process(); job.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        job.arguments = ["-g", "-W", "-n", "--env", "SILKWIRE_ACCEPTANCE=" + mode, "--env", "SILKWIRE_ACCEPTANCE_EXIT=1", "--env", "SILKWIRE_DEV_DATA=" + data.path, app.path]
+        job.arguments = ["-g", "-W", "-n", "--env", "SILKWIRE_ACCEPTANCE=" + mode, "--env", "SILKWIRE_ACCEPTANCE_EXIT=1", "--env", "SILKWIRE_DEV_DATA=" + data.path]
+            + (offscreen ? ["--env", "SILKWIRE_VERIFICATION_OFFSCREEN=1"] : []) + [app.path]
         try job.run()
         let deadline = Date().addingTimeInterval(["workroom", "ready", "projects", "attachments", "workspace", "live"].contains(mode) ? 600 : 90)
         while !files.fileExists(atPath: receipt.path), Date() < deadline, job.isRunning { Thread.sleep(forTimeInterval: 0.25) }
@@ -78,7 +85,11 @@ do {
         // the same test library until its lock holder actually exits.
         let exitDeadline = Date().addingTimeInterval(20)
         while job.isRunning, Date() < exitDeadline { Thread.sleep(forTimeInterval: 0.1) }
-        guard !job.isRunning, job.terminationStatus == 0, result?["passed"] as? Bool == true else { throw verificationFailure(3, "Native \(mode) did not pass and exit cleanly. Inspect \(data.path)") }
+        guard !job.isRunning, job.terminationStatus == 0, result?["passed"] as? Bool == true else {
+            if keepGoing, !job.isRunning { print("FAIL: native \(mode) did not pass and exit cleanly; continuing (--keep-going)"); failedModes.append(mode); continue }
+            throw verificationFailure(3, "Native \(mode) did not pass and exit cleanly. Inspect \(data.path)")
+        }
     }
-    print("PASS: \(modes.count) native UI modes; owner library not used")
+    guard failedModes.isEmpty else { throw verificationFailure(3, "Native modes did not pass: \(failedModes.joined(separator: ", ")). Inspect \(data.path)") }
+    print("PASS: \(modes.count) native UI modes\(offscreen ? ", offscreen" : ""); owner library not used")
 } catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }

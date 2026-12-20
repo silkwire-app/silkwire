@@ -1,0 +1,7 @@
+{
+  "source": "OpenClaw 2026.11.1 dist/device-auth-BT2rF0Jc.mjs buildDeviceAuthPayloadV3; Node crypto Ed25519",
+  "deviceId": "3048cac50faea831dbffc9d31eeb86d95d23078d2b1d1dcc0fc1d8b342993168",
+  "publicKey": "OuT6WxvPRMImeAKl2hp16OZ9e13UmJzjbK_rLjzCAeM",
+  "payload": "v3|3048cac50faea831dbffc9d31eeb86d95d23078d2b1d1dcc0fc1d8b342993168|gateway-client|ui|operator|operator.sessions.write|1793836800123|synthetic-not-a-credential|synthetic-server-challenge|darwin|mac",
+  "signature": "U1wpa5fV6KkJUzPd2rnggXrnMRQxMDrHpVxb7UY0q8gDiP2-5BvqN4dAm_YuSeDnFJOt78BM7cgLfXrp_m1UBw"
+}

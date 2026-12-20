@@ -7,21 +7,29 @@ import Foundation
 /// conversation that isn't on screen.
 /// Size limits for a conversation column (one at a time or side by side).
 enum SiloLayout {
-    /// Narrowest a conversation may get: composer, pills and replies stay readable.
-    static let minimumColumnWidth: Double = 460
-    /// Multi-room columns can be narrower than the legacy chat/reader pair.
-    /// Jason: today's narrowest room (600) reads well, so new installs open there; Narrow (460) is opt-in.
+    /// Narrowest the room area may get: one whole Narrow room inside its margins, so narrowing the
+    /// window never squeezes a room below the width chosen for it (Polish 3).
+    static let minimumColumnWidth: Double = Double(narrowRoomWidth + outerMargin * 2)
+    /// Jason: today's narrowest room (600) reads well, so new installs open there; Narrow is opt-in.
     static let defaultRoomWidth: CGFloat = 600
-    static let minimumRoomWidth: CGFloat = 460
+    /// Narrow (Polish 3, Jason Nov 30): wide enough to read a normal paragraph comfortably at the
+    /// default text size. Replies are Avenir Next 15 pt (about 6.8 pt a character in ordinary
+    /// prose); a room loses 48 pt to the transcript's sides and 32 pt to the card's, so 520 leaves
+    /// 440 pt of text, about 64 characters a line. The old 460 left 380 pt, about 55.
+    static let narrowRoomWidth: CGFloat = 520
+    static let mediumRoomWidth: CGFloat = 600
+    static let wideRoomWidth: CGFloat = 740
+    static let minimumRoomWidth: CGFloat = narrowRoomWidth
     static func clampedRoomWidth(_ width: CGFloat) -> CGFloat {
         guard width.isFinite else { return defaultRoomWidth }
         return min(max(width, minimumRoomWidth), maximumPreferredSiloWidth)
     }
+    /// Every room is drawn at the chosen width, however many are open and however narrow the
+    /// window is (Polish 3): a narrower window shows fewer rooms at once, and the rest are a
+    /// sideways scroll away. Neither the window nor the number of rooms changes the setting.
     static func roomWidth(available: CGFloat, columns: Int, preferred: CGFloat) -> CGFloat {
         guard available.isFinite, available > 0, columns > 0 else { return 0 }
-        let room = (available - outerMargin * CGFloat(columns + 1)) / CGFloat(columns)
-        // Keep a readable minimum and overflow horizontally rather than hiding rooms.
-        return min(clampedRoomWidth(preferred), max(minimumRoomWidth, room))
+        return clampedRoomWidth(preferred)
     }
     /// Width of an Alexandria page sliding over three or more rooms: the reader's chosen width,
     /// but always leaving a strip of the rooms visible on the left so you can see they're still there.
@@ -69,6 +77,9 @@ enum SiloLayout {
     /// Alexandria's width beside chat. It stays anchored to the right rail; on wide
     /// windows the leftover space becomes a gap after chat instead of stretching the page.
     static let defaultReaderWidth: CGFloat = 1060
+    /// Full reading: a wide sheet over the rooms (was 1180). The article keeps its measure,
+    /// so the extra width is room around the text, plus the "On this page" rail.
+    static let fullReaderMaxWidth: CGFloat = 1680
     static let maximumReaderWidth: CGFloat = 1500
     static func clampedReader(_ width: CGFloat) -> CGFloat {
         guard width.isFinite else { return defaultReaderWidth }
@@ -137,7 +148,7 @@ enum SiloIdentity {
     /// Sidebar/seat wording. A teammate who simply isn't part of this one-on-one
     /// is not "Disconnected"; nothing is wrong.
     static func statusLabel(state: String, message: String) -> String {
-        message.hasPrefix("Not in this one-on-one") ? "Not in this chat" : "Disconnected"
+        state == "unknown" ? "Connection unconfirmed" : message.hasPrefix("Not in this one-on-one") ? "Not in this chat" : "Disconnected"
     }
     /// Recipient pills under the composer. A one-on-one shows only its teammate,
     /// so there are no unchecked pills that look like you could add someone.
@@ -201,6 +212,17 @@ enum SiloNavigator {
         var result = deck
         guard deck.openIDs.count > 1, result.close(current), let next = result.focusedID else { return nil }
         return (result, next)
+    }
+
+    /// The deck after closing a column that is not the one being written in: the other
+    /// columns keep their places and the open room stays open. Nothing is archived or
+    /// deleted; the room and its draft stay in the sidebar. Nil if that room isn't open,
+    /// or is the open one (closing that slides to a neighbour: `closing`).
+    static func closingColumn(_ deck: ConversationDeck, id: UUID, current: UUID) -> ConversationDeck? {
+        var result = deck
+        guard id != current, result.close(id) else { return nil }
+        result.focus(current)
+        return result
     }
 
     static func encode(_ deck: ConversationDeck) -> String {

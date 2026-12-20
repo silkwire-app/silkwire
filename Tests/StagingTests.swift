@@ -10,7 +10,7 @@ import Darwin
             guard condition else { throw nativeFailure("FAIL " + name) }; passed += 1; print("PASS " + name)
         }
         let fm = FileManager.default
-        let fixture = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-staging-" + UUID().uuidString)
+        let fixture = SilkwireTemporary.directory.appendingPathComponent("silkwire-staging-" + UUID().uuidString)
         let stable = fixture.appendingPathComponent("stable"), staging = fixture.appendingPathComponent("staging")
         try fm.createDirectory(at: stable, withIntermediateDirectories: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)

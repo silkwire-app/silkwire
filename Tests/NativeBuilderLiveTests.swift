@@ -28,7 +28,7 @@ import Darwin
         try Data(original.utf8).write(to:source.appendingPathComponent("greeting.swift"))
         try Data("greeting\n.build/\n".utf8).write(to:source.appendingPathComponent(".gitignore"))
         let env = ["PATH":"/usr/bin:/bin:/opt/homebrew/bin","HOME":NSHomeDirectory(),"GIT_CONFIG_GLOBAL":"/dev/null","GIT_CONFIG_NOSYSTEM":"1"]
-        for args in [["init"],["add","greeting.swift",".gitignore"],["-c","user.name=Silkwire Fixture","-c","user.email=fixture@invalid.local","commit","-m","Synthetic greeting"]] {
+        for args in [["init"],["add","greeting.swift",".gitignore"],["-c","user.name=Silkwire Fixture","-c","user.email=fixture@example.com","commit","-m","Synthetic greeting"]] {
             let result = try await NativeProcess.run(executable:"/usr/bin/git",arguments:args,directory:source,environment:env)
             guard result.exitCode == 0 else { throw nativeFailure("Cannot create synthetic source fixture.") }
         }

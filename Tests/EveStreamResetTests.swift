@@ -63,11 +63,11 @@ import Foundation
         for event in resets { replacement.emit(event) }
         check(replacement.visible == preview, "empty and whitespace resets retain the published preview")
         replacement.emit(.delta("New answer"))
-        check(replacement.visible == " \n New answer", "first post-reset delta replaces, never concatenates the old preview")
+        check(replacement.visible == preview + "\n\n \n New answer", "first post-reset delta keeps the earlier preview")
         replacement.emit(.delta(" continues"))
-        check(replacement.visible == " \n New answer continues", "subsequent deltas append only to the new answer")
+        check(replacement.visible == preview + "\n\n \n New answer continues", "subsequent deltas append only to the new answer")
         replacement.emit(.replace("Final corrected answer"))
-        check(replacement.visible == "Final corrected answer", "nonempty authoritative replacement remains authoritative")
+        check(replacement.visible == preview + "\n\n \n New answer continues\n\nFinal corrected answer", "different final answer follows earlier progress")
         replacement.emit(.finished(status: "completed", message: nil))
         try await wait("replacement settles") { replacement.settled }
         check(replacement.terminal == "completed" && replacement.transport.prompts.count == 1, "normal completion does not duplicate dispatch")
@@ -115,7 +115,7 @@ import Foundation
         check(!read.events.dropFirst(offset).contains { ["delta", "replace"].contains($0["type"] as? String ?? "") }, "validated reader command emits no transient raw fragments")
         read.emit(.delta("Answer after read")); read.emit(.finished(status: "completed", message: nil))
         try await wait("reader settles") { read.settled }
-        check(read.visible == "Answer after read" && read.terminal == "completed", "broker continuation replaces the retained preview with its actual answer")
+        check(read.visible == preview + "\n\nAnswer after read" && read.terminal == "completed", "broker continuation follows the retained preview")
         read.room.close()
         print("EveStreamResetTests: \(checks) checks, \(failures) failures")
         if failures > 0 { exit(1) }

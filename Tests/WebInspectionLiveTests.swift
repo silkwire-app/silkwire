@@ -1,8 +1,8 @@
 import Foundation
 import AppKit
 
-// Opt-in, live-service-dependent: SILKWIRE_WEB_LIVE=1. GET-only page loads of the two
-// approved staging sites in a fresh ephemeral session; no forms, sign-ins or sends.
+// Opt-in, live-service-dependent: SILKWIRE_WEB_LIVE=1 plus SILKWIRE_WEB_LIVE_HOSTS. GET-only page loads of
+// explicitly supplied sites in a fresh ephemeral session; no forms, sign-ins or sends.
 @main struct WebInspectionLiveTests {
     @MainActor static func main() async throws {
         setbuf(stdout, nil)
@@ -11,12 +11,15 @@ import AppKit
         let output = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("output/web-live-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         var failures = 0
-        // The homepage hero is WebGL animation; ?still is its documented still frame.
-        let pages = NativeWebInspector.approvedHosts.sorted().map { ($0, "https://\($0)/") } + [("staging.silkwire.si-still", "https://staging.silkwire.si/?still"), ("staging.silkwire.app-still", "https://staging.silkwire.app/?still"), ("staging.silkwire.si-freeze", "https://staging.silkwire.si/?freeze=8")]
+        guard let supplied = ProcessInfo.processInfo.environment["SILKWIRE_WEB_LIVE_HOSTS"] else { throw nativeFailure("Explicit live test hosts are required; none are bundled") }
+        let hosts = Set(supplied.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+        guard !hosts.isEmpty else { throw nativeFailure("Explicit live test hosts cannot be empty") }
+        let policy = NativeWebInspector.Policy(hosts: hosts)
+        let pages = hosts.sorted().flatMap { host in [(host, "https://\(host)/"), (host + "-still", "https://\(host)/?still")] }
         for (site, address) in pages {
-            let url = try NativeWebInspector.validate(address, policy: .init())
+            let url = try NativeWebInspector.validate(address, policy: policy)
             do {
-                let inspected = try await NativeWebInspector(policy: .init()).inspect(url, steps: [["wait": 3000]], viewport: "desktop")
+                let inspected = try await NativeWebInspector(policy: policy).inspect(url, steps: [["wait": 3000]], viewport: "desktop")
                 let result = inspected.result
                 if let png = inspected.screenshot { try png.write(to: output.appendingPathComponent(site + ".png")) }
                 let text = result["text"] as? String ?? ""

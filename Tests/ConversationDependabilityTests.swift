@@ -20,7 +20,8 @@ import AppKit
         try check(!allowance(80, now.addingTimeInterval(-31 * 60)).stale && allowance(80, now.addingTimeInterval(-31 * 60)).level == .green, "a half-hour-old reading is still shown in colour")
         try check(allowance(80, nil).stale && allowance(80, nil).level == .neutral, "missing timestamp never looks current")
         try check(allowance(.nan).percent == nil && allowance(101).percent == nil && allowance(-1).percent == nil, "unknown and invalid values stay neutral")
-        try check(allowance(80, reset: now.timeIntervalSince1970 - 1).percent == nil, "expired allowance is unavailable")
+        let expiredAllowance = allowance(80, reset: now.timeIntervalSince1970 - 1)
+        try check(expiredAllowance.stale && expiredAllowance.percent == 80 && expiredAllowance.label.contains("stale") && expiredAllowance.level == .neutral, "a meter past its reset time is stale, not current")
         try check(allowance(80, now.addingTimeInterval(120)).stale, "future timestamp is not fresh")
         let order = ["codex", "eve", "claude"]
         for (index, agent) in order.enumerated() {
@@ -76,10 +77,10 @@ import AppKit
         let result = try await NativeProcess.run(executable: "/usr/bin/git", arguments: ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--", "/dev/null", "New File.swift"], directory: diffRoot, environment: ["PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null"])
         let headers = result.stdout.components(separatedBy: "\n").filter { $0.hasPrefix("diff --git") || $0.hasPrefix("+++") }
         try check(result.exitCode == 1 && headers.allSatisfy { !$0.contains(diffRoot.path) } && result.stdout.contains("+" + code.trimmingCharacters(in: .newlines)), "new-file diff headers are relative while literal code paths survive")
-        let requested = URL(string: "https://staging.silkwire.app/?still")!
-        let final = URL(string: "https://staging.silkwire.si/")!
-        try check(NativeWebInspector.stillRetryURL(requested: requested, final: final, policy: .init())?.absoluteString == "https://staging.silkwire.si/?still", "lost still mode is restored on an approved redirect destination")
-        try check(NativeWebInspector.stillRetryURL(requested: requested, final: requested, policy: .init()) == nil && NativeWebInspector.stillRetryURL(requested: requested, final: URL(string: "https://example.com/")!, policy: .init()) == nil, "still retry avoids loops and unapproved destinations")
+        let requested = URL(string: "https://fixture-1.example.invalid/?still")!
+        let final = URL(string: "https://fixture-0.example.invalid/")!
+        try check(NativeWebInspector.stillRetryURL(requested: requested, final: final, policy: .init(hosts: ["fixture-0.example.invalid", "fixture-1.example.invalid"]))?.absoluteString == "https://fixture-0.example.invalid/?still", "lost still mode is restored on an approved redirect destination")
+        try check(NativeWebInspector.stillRetryURL(requested: requested, final: requested, policy: .init(hosts: ["fixture-0.example.invalid", "fixture-1.example.invalid"])) == nil && NativeWebInspector.stillRetryURL(requested: requested, final: URL(string: "https://example.com/")!, policy: .init(hosts: ["fixture-0.example.invalid", "fixture-1.example.invalid"])) == nil, "still retry avoids loops and unapproved destinations")
         let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 128, bitsPerPixel: 32)!
         for y in 0..<32 { for x in 0..<32 { image.setColor(NSColor(deviceRed: 0, green: 0, blue: 0, alpha: 1), atX: x, y: y) } }
         try check(NativeWebInspector.isUniformDark(image.representation(using: .png, properties: [:])!), "black capture is flagged separately from HTTP status")

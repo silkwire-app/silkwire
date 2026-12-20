@@ -80,7 +80,7 @@ import AppKit
         let replies = store.conversation.messages.filter { $0.author != "Jason" && $0.state == "completed" }
         let substantive = replies.filter { !ConversationStore.isPass($0.text) }
         check(substantive.count == ConversationStore.relayLimit, "the pass uses exactly the shared pool of six substantive replies (got \(substantive.count))")
-        check(substantive.filter { $0.author == "Eve" }.count == 3 && substantive.filter { $0.author == "Codex" }.count == 3, "when Claude passes, Eve and Codex split the six replies three each")
+        check(substantive.filter { $0.author == names["eve"]! }.count == 3 && substantive.filter { $0.author == "Codex" }.count == 3, "when Claude passes, Eve and Codex split the six replies three each")
         check(replies.filter { $0.author == "Claude" }.count == 1 && replies.first { $0.author == "Claude" }?.text == ConversationStore.passedText, "Claude passes once, shown quietly, and sits out the rest")
         let passPrompts = store.conversation.messages.filter { $0.author == "Jason" && $0.text.hasPrefix("Pass.") }
         check(passPrompts.count == 1, "one Pass click during a reply produces only one Jason Pass entry (got \(passPrompts.count))")
@@ -126,7 +126,10 @@ import AppKit
         check(!store.hasQueued && store.conversation.draft.isEmpty && store.conversation.messages.contains { $0.author == "Jason" && $0.text == "FORGOT-THIS-SENTENCE-882" }, "Send while working sends at once: into the transcript, composer cleared, nothing queued")
         try await wait("mid-round delivery") { !store.busy && store.conversation.messages.contains { $0.author == "Jason" && $0.text == "FORGOT-THIS-SENTENCE-882" && $0.state == "sent" } }
         check(transports["eve"]?.prompts.last?.contains("FORGOT-THIS-SENTENCE-882") == true, "the addition reaches the team")
-        check(transports.values.allSatisfy { $0.prompts.filter { $0.contains("FORGOT-THIS-SENTENCE-882") }.count <= 1 }, "each teammate receives the addition at most once")
+        // Conversation rounds: a later round's prompt quotes the room history, which includes
+        // the addition. Only a prompt whose CURRENT REQUEST is the addition delivers it.
+        let delivered: (String) -> Bool = { $0.components(separatedBy: NativeRoom.currentRequestHeader + "\n").dropFirst().contains { $0.contains("FORGOT-THIS-SENTENCE-882") } }
+        check(transports.values.allSatisfy { $0.prompts.filter(delivered).count <= 1 }, "each teammate receives the addition at most once")
 
         // A waiting addition saved by an earlier build comes back to the composer after a
         // restart: never lost, never sent automatically.

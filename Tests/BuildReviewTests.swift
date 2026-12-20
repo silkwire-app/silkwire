@@ -47,7 +47,9 @@ import Foundation
         for _ in 0..<200 where !events.contains(where: { $0["type"] as? String == "settled" && $0["requestId"] as? String == request }) { try await Task.sleep(for:.milliseconds(10)) }
         for agent in agents {
             check(transports[agent]?.prompts.count == 2 && transports[agent]?.prompts.last?.contains("BUILD-EXIT-7") == true,"\(agent) independently reads exact shared build receipt without any folder grant")
-            check(transports[agent]?.capabilities.first?.contains(artifactID) == true,"\(agent) receives current artifact inventory")
+            check(transports[agent]?.capabilities.first?.contains("READ_PROJECT artifacts") == true &&
+                  transports[agent]?.capabilities.last?.contains(artifactID) == true,
+                  "\(agent) receives the artifact tool in the slim brief and current inventory with the read result")
         }
         check(transports["eve"]?.prompts.first?.contains("Previous build finished for review.") == true,"Builder result is no longer dropped from shared history")
         check(events.filter { $0["type"] as? String == "artifactAccess" && $0["sha256"] as? String == NativeScopedRoot.sha256(Data(receipt.utf8)) }.count == 3,"every reviewer has an evidenced read of the same artifact revision")
@@ -58,7 +60,7 @@ import Foundation
         for item in transports.values { item.response = "No artifacts in this new conversation." }
         await room.dispatch(["action":"send","requestId":nextRequest,"text":"New conversation; no previous artifacts.","targets":["eve"]])
         for _ in 0..<200 where !events.contains(where: { $0["type"] as? String == "settled" && $0["requestId"] as? String == nextRequest }) { try await Task.sleep(for:.milliseconds(5)) }
-        check(transports["eve"]?.capabilities.first?.contains(artifactID) == false,"reused room clears former conversation build artifacts")
+        check(transports["eve"]?.capabilities.last?.contains("READ_PROJECT artifacts") == false && transports["eve"]?.prompts.last?.contains(artifactID) == false,"reused room clears former conversation build artifacts")
         room.close()
         print("PASS: \(count) shared read-only Builder review checks")
     }

@@ -10,7 +10,12 @@ import Foundation
             guard valid else { throw nativeFailure("FAIL " + name) }
             passed += 1; print("PASS " + name)
         }
-        let stage = try NativeTemporaryDirectory.canonical(FileManager.default.temporaryDirectory).appendingPathComponent("silkwire-transfer-" + UUID().uuidString)
+        // SILKWIRE_TRANSFER_STAGE_ROOT lets the same suite run with its workspaces under the
+        // home folder, where the real app keeps them. The Git sandbox cannot read another
+        // workspace's folder there, which broke every apply (CC2 audit, Nov 11).
+        let stageRoot = ProcessInfo.processInfo.environment["SILKWIRE_TRANSFER_STAGE_ROOT"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
+        try FileManager.default.createDirectory(at: stageRoot, withIntermediateDirectories: true)
+        let stage = try NativeTemporaryDirectory.canonical(stageRoot).appendingPathComponent("silkwire-transfer-" + UUID().uuidString)
         let env = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
         func git(_ args: [String], _ directory: URL) async throws -> NativeProcessResult {
             try await NativeProcess.run(executable: "/usr/bin/git", arguments: args, directory: directory, environment: env)
@@ -20,7 +25,7 @@ import Foundation
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
             try Data(readme.utf8).write(to: source.appendingPathComponent("README.md"))
             try Data("notes\n".utf8).write(to: source.appendingPathComponent("notes.txt"))
-            for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "commit", "-m", "Synthetic source"]] {
+            for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-m", "Synthetic source"]] {
                 guard try await git(args, source).exitCode == 0 else { throw nativeFailure("Cannot prepare synthetic Git source") }
             }
             return source
@@ -111,8 +116,24 @@ import Foundation
         _ = try await perform("eve", ["action": "begin", "folderId": "app"])
         let corrupt = try await perform("eve", ["action": "apply", "fromWorkspace": eveID])
         try check(corrupt["ok"] as? Bool == false && (corrupt["error"] as? String)?.contains("does not match") == true, "tampered bundle refused by hash before Git reads it")
+        // Malformed bundle whose receipt hash matches (Codex review, Nov 12): the hash gate
+        // passes, Git must refuse it, and nothing in the receiving workspace may change.
+        let eveReceiptURL = NativeTrustedWorkspaces.savedReceipt(storage: storage, id: eveID)!.root.appendingPathComponent("receipt.json")
+        let originalReceipt = try Data(contentsOf: eveReceiptURL)
+        let junk = Data("not a git bundle\n".utf8)
+        try junk.write(to: bundle)
+        var forged = try JSONSerialization.jsonObject(with: originalReceipt) as! [String: Any]
+        var forgedTransfer = forged["transfer"] as! [String: Any]
+        forgedTransfer["bundleSha256"] = NativeScopedRoot.sha256(junk); forged["transfer"] = forgedTransfer
+        try JSONSerialization.data(withJSONObject: forged).write(to: eveReceiptURL)
+        let readmeBefore = try await perform("eve", ["action": "read", "path": "README.md"])["content"] as? String
+        let malformed = try await perform("eve", ["action": "apply", "fromWorkspace": eveID])
+        let readmeAfter = try await perform("eve", ["action": "read", "path": "README.md"])["content"] as? String
+        try check(malformed["ok"] as? Bool == false && readmeBefore != nil && readmeBefore == readmeAfter, "malformed bundle with a matching hash is refused and leaves the workspace files unchanged")
+        try originalReceipt.write(to: eveReceiptURL)
         try original.write(to: bundle)
-        _ = try await perform("eve", ["action": "finish", "summary": "No change"])
+        let unchangedFinish = try await perform("eve", ["action": "finish", "summary": "No change"])
+        try check((unchangedFinish["transfer"] as? [String: Any])?["available"] as? Bool == false, "after the refused malformed apply the workspace has no new commits")
         _ = try await perform("codex", ["action": "begin", "folderId": "other"])
         let foreign = try await perform("codex", ["action": "apply", "fromWorkspace": eveID])
         try check(foreign["ok"] as? Bool == false && (foreign["error"] as? String)?.contains("not in your workspace's history") == true, "change from unrelated history refused with its base revision named")

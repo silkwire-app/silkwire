@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 @main struct ReliabilityAcceptanceTests {
     @MainActor static func main() async throws {
@@ -91,22 +92,25 @@ import Foundation
         try "source feature to retain\n".write(to: source.appendingPathComponent("feature.txt"), atomically: true, encoding: .utf8)
         func git(_ args: [String], at directory: URL) throws {
             let result = Process(); result.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            result.arguments = ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "-c", "commit.gpgsign=false"] + args
+            result.arguments = ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false"] + args
             result.currentDirectoryURL = directory; result.standardOutput = FileHandle.nullDevice; result.standardError = FileHandle.nullDevice
             try result.run(); result.waitUntilExit(); try check(result.terminationStatus == 0, "source fixture git " + args[0])
         }
         try git(["init", "-q"], at: source); try git(["add", "feature.txt"], at: source); try git(["commit", "-qm", "Retained feature"], at: source)
-        let digest = try StagingInstaller.sourceDigest(source), archive = root.appendingPathComponent("source.bundle")
+        let digest = try StagingInstaller.sourceDigest(source), archive = root.appendingPathComponent("source.snapshot.json")
         let privateTestArea = root.appendingPathComponent("assigned-runtime-data")
         try FileManager.default.createDirectory(at: privateTestArea, withIntermediateDirectories: true)
         _ = try StagingDiagnosticCopy.create(library: sandbox.library, destination: privateTestArea.appendingPathComponent("output/diagnostics/private-copy"), projectID: project.id, workspace: privateTestArea)
         try git(["add", "-A"], at: source)
         let afterDiagnostics = try StagingInstaller.sourceDigest(source)
         try check(afterDiagnostics.clean && afterDiagnostics.digest == digest.digest, "diagnostic transcripts cannot enter a source checkpoint, transfer or build archive even without a repository output ignore rule")
-        try git(["bundle", "create", archive.path, "HEAD"], at: source)
-        let manifest = StagingSourceArchive.Manifest(revision: digest.headCommit, sourceDigest: digest.digest, bundleSHA256: StagingInstaller.sha(try Data(contentsOf: archive)))
-        let restored = try StagingSourceArchive.restore(archive: archive, manifest: manifest, destination: root.appendingPathComponent("recovered"))
-        try check(try StagingInstaller.sourceDigest(restored).digest == digest.digest, "installed source recovery preserves the exact source digest and revision")
+        let (snapshot, manifest) = try SourceSnapshot.create(root: source, revision: digest.headCommit, expectedDigest: digest.digest)
+        try snapshot.write(to: archive)
+        guard let canonicalRoot = realpath(root.path, nil) else { throw nativeFailure("Cannot resolve recovery fixture") }
+        let recoveryDestination = URL(fileURLWithPath: String(cString: canonicalRoot)).appendingPathComponent("recovered")
+        free(canonicalRoot)
+        let restored = try StagingSourceArchive.restore(archive: archive, manifest: manifest, destination: recoveryDestination)
+        try check(try StagingInstaller.sourceDigest(restored).digest == digest.digest, "installed source recovery preserves the exact source digest, independently of new repository identity")
         do { _ = try StagingSourceArchive.restore(archive: archive, manifest: manifest, destination: restored); throw nativeFailure("Existing source overwritten") }
         catch { try check(try StagingInstaller.sourceDigest(restored).digest == digest.digest, "recovery refuses to overwrite an existing checkout or unfinished branch") }
 

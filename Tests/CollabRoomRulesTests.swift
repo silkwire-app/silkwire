@@ -51,7 +51,7 @@ import Foundation
             try await wait { events.contains { $0["type"] as? String == "settled" && $0["requestId"] as? String == id } }
         }
         func block(_ prompt: String) -> String {
-            prompt.components(separatedBy: "EARLIER TEAMMATE REPLIES TO THIS REQUEST").last?.components(separatedBy: "CURRENT REQUEST FROM JASON").first ?? ""
+            prompt.components(separatedBy: "EARLIER TEAMMATE REPLIES TO THIS REQUEST").last?.components(separatedBy: NativeRoom.currentRequestLabel).first ?? ""
         }
         try await send(["eve", "claude", "codex"], history: (0..<100).map { ["author": "Jason", "state": "sent", "text": "Old history \($0) " + String(repeating: "x", count: 500)] })
         let first = transports["eve"]!.prompts.last!, second = transports["claude"]!.prompts.last!, third = transports["codex"]!.prompts.last!

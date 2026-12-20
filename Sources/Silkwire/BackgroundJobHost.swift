@@ -19,6 +19,15 @@ import Foundation
     func heldPhysicalOperations() async throws -> [HostHeldPhysicalOperation]
     func checkPhysicalExit(operationID: UUID) async throws -> HostPhysicalExitCheck
     func reconcilePhysicalExit(_ check: HostPhysicalExitCheck) async throws -> HostPhysicalRelease
+    /// Whether this saved job was only cut off by Silkwire closing and may be carried on once.
+    func mayResume(_ jobID: UUID) -> Bool
+    /// Carries the same saved job on: proves the cut-off run really ended, then runs its one step
+    /// again from the beginning. Nothing new is accepted. false: it can't, and nothing ran.
+    func resumeInterrupted(_ jobID: UUID) async throws -> Bool
+}
+extension BackgroundJobHost {
+    func mayResume(_ jobID: UUID) -> Bool { false }
+    func resumeInterrupted(_ jobID: UUID) async throws -> Bool { false }
 }
 
 struct HostHeldPhysicalOperation: Sendable, Equatable {

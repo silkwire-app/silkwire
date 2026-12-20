@@ -7,6 +7,9 @@ import Foundation
 /// - The holder acts only after Jason has been idle `idleSeconds`, or after he
 ///   pressed "Let them drive".
 /// - Any real input from Jason pauses the holder at once and withdraws the invitation.
+/// - "Allow once" on a teammate's question is a go-ahead for that one teammate in that
+///   one room (`granted`): it lets the same job keep driving without Let them drive, but
+///   never passes to whoever is next in line, and Jason's next real input withdraws it.
 struct DriveArbiter: Equatable {
     enum Status: Equatable {
         case none
@@ -28,6 +31,9 @@ struct DriveArbiter: Equatable {
     private(set) var queue: [String] = []
     private(set) var lastHumanInput: Date
     private(set) var invited = false
+    /// Allow once's go-ahead: only this holder key may act on it (see `allow`).
+    private(set) var granted: String?
+    /// When the latest invitation or go-ahead was given (the start of its grace).
     private(set) var invitedAt: Date?
     private(set) var tookOver = false
     private(set) var lastAction: Date?
@@ -52,17 +58,19 @@ struct DriveArbiter: Equatable {
 
     /// The holder may act now: Jason is idle long enough or has invited the agents.
     func mayAct(_ agent: String, at now: Date) -> Bool {
-        driver == agent && (invited || idle(at: now) >= idleSeconds)
+        driver == agent && (invited || granted == agent || idle(at: now) >= idleSeconds)
     }
+    /// An invitation or a go-ahead is open, so the hand leaving the mouse gets its grace.
+    var inviting: Bool { invited || granted != nil }
 
     /// Real input from Jason (never Silkwire's own tagged events). Returns true when
     /// this input took the wheel from a teammate that was allowed to act.
     @discardableResult mutating func humanInput(at now: Date, pointerDelta: Double? = nil) -> Bool {
         if let delta = pointerDelta, delta < jitter { return false }
-        if pointerDelta != nil, invited, let invitedAt, now.timeIntervalSince(invitedAt) < inviteGrace { return false }
+        if pointerDelta != nil, inviting, let invitedAt, now.timeIntervalSince(invitedAt) < inviteGrace { return false }
         let wasActing = driver.map { mayAct($0, at: now) } ?? false
         if now > lastHumanInput { lastHumanInput = now }
-        invited = false; invitedAt = nil
+        invited = false; granted = nil; invitedAt = nil
         if wasActing { tookOver = true }
         return wasActing
     }
@@ -78,6 +86,19 @@ struct DriveArbiter: Equatable {
     mutating func letThemDrive(at now: Date) {
         invited = true; invitedAt = now; tookOver = false
     }
+    /// Jason pressed Allow once on this teammate's question: it may act now, for that step
+    /// and the rest of the same job, until his next real input. It may not hold the wheel
+    /// yet (a shell step needs none); the go-ahead then waits for it, and only for it.
+    mutating func allow(_ agent: String, at now: Date) {
+        granted = agent; invitedAt = now
+        if driver == agent { tookOver = false }
+    }
+    /// Deny or Stop for this teammate's job: whatever let it act without Jason's idle time goes.
+    mutating func withdraw(_ agent: String) {
+        if granted == agent { granted = nil }
+        if driver == agent { invited = false }
+        if !inviting { invitedAt = nil }
+    }
     /// The holder performed a step.
     mutating func noteAction(_ agent: String, at now: Date) {
         guard driver == agent else { return }
@@ -86,6 +107,8 @@ struct DriveArbiter: Equatable {
     /// Done driving (reply finished, task ended or stopped). The next in line takes over.
     mutating func release(_ agent: String, at now: Date) {
         queue.removeAll { $0 == agent }
+        // A go-ahead belongs to its job: it ends with it and never passes down the line.
+        if granted == agent { granted = nil }
         guard driver == agent else { return }
         tookOver = false
         if queue.isEmpty { driver = nil; invited = false; invitedAt = nil; lastAction = nil }
@@ -99,7 +122,7 @@ struct DriveArbiter: Equatable {
     }
     /// The banner's Stop: nobody drives until asked again.
     mutating func stopAll() {
-        driver = nil; queue = []; invited = false; invitedAt = nil; tookOver = false; lastAction = nil
+        driver = nil; queue = []; invited = false; granted = nil; invitedAt = nil; tookOver = false; lastAction = nil
     }
 
     func status(at now: Date) -> Status {

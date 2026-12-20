@@ -38,7 +38,7 @@ running app. Only the last one means you can use it.
 
 **Decisions you've already made**
 - Distribute from our own site first; later paid Mac and iPhone apps on the App Store.
-- The existing VPS can host the small server the phone and web need.
+- The existing Server can host the small server the phone and web need.
 - The Mac stays awake, on battery backup and a generator.
 
 **Decisions still needed (before the relevant stage)**

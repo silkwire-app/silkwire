@@ -1,12 +1,25 @@
 import Foundation
 import Darwin
 
+/// Raw wait status, before legacy normalization merges exit 143 with SIGTERM.
+struct NativeProcessTermination: Codable, Equatable {
+    enum Kind: String, Codable { case exit, signal, unconfirmed }
+    let kind: Kind
+    let code: Int32?
+    static func observed(status: Int32, confirmed: Bool) -> Self {
+        guard confirmed else { return Self(kind: .unconfirmed, code: nil) }
+        return status & 0x7f == 0 ? Self(kind: .exit, code: (status >> 8) & 0xff) : Self(kind: .signal, code: status & 0x7f)
+    }
+}
+
 /// A process has its own POSIX process group from spawn, not a racy post-launch setpgid.
 /// stdout/stderr callbacks and onExit run on the main actor; both streams drain first.
 @MainActor final class NativeProcess {
     private static var owned: [pid_t: NativeProcess] = [:]
     private(set) var pid: pid_t = 0
     private(set) var isRunning = false
+    /// A job's private command: what it started ends with it, not only its own process group.
+    private let endsTree: Bool
     private var input: Int32 = -1
     private var killTask: Task<Void, Never>?
     private let writes = DispatchQueue(label: "app.silkwire.process-input." + UUID().uuidString)
@@ -14,7 +27,8 @@ import Darwin
     /// `standardSignals`: Builder commands get ordinary Unix pipe semantics (SIGPIPE
     /// unblocked and default), so `producer | head` reports the producer's SIGPIPE
     /// instead of an EPIPE error exit that would read as a failed check.
-    init(executable: String, arguments: [String], directory: URL, environment: [String: String], standardSignals: Bool = false, physicalEvidence: HostLocalExecutionEvidence? = nil, sandboxedPrivate: Bool = false, stdout: @escaping (Data) -> Void, stderr: @escaping (Data) -> Void, onExit: @escaping (Int32) -> Void) throws {
+    init(executable: String, arguments: [String], directory: URL, environment: [String: String], standardSignals: Bool = false, physicalEvidence: HostLocalExecutionEvidence? = nil, sandboxedPrivate: Bool = false, outputBudget: NativeProcessOutputBudget? = nil, onOutputLimit: (() -> Void)? = nil, stdoutOnReader: (@Sendable (Data) -> Void)? = nil, stdout: @escaping (Data) -> Void = { _ in }, stderr: @escaping (Data) -> Void, onTermination: ((NativeProcessTermination) -> Void)? = nil, onExit: @escaping (Int32) -> Void) throws {
+        endsTree = physicalEvidence != nil && sandboxedPrivate
         guard executable.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: executable), directory.isFileURL,
               !arguments.contains(where: { $0.contains("\0") }), !environment.contains(where: { $0.key.contains("=") || $0.key.contains("\0") || $0.value.contains("\0") }) else { throw nativeFailure("The external runtime or process configuration is unavailable.") }
         guard !sandboxedPrivate || (executable == "/usr/bin/sandbox-exec" && arguments.first == "-p" && arguments.count >= 3) else {
@@ -89,7 +103,7 @@ import Darwin
         // Nonblocking stdin prevents a stalled runtime from blocking the app's UI.
         _ = fcntl(input, F_SETFL, O_NONBLOCK)
         let drains = DispatchGroup(), drainControl = NativeProcessDrainControl()
-        for (fd, callback) in [(outPipe[0], stdout), (errPipe[0], stderr)] {
+        for (fd, callback, isError) in [(outPipe[0], stdout, false), (errPipe[0], stderr, true)] {
             _ = fcntl(fd, F_SETFL, O_NONBLOCK)
             drains.enter()
             DispatchQueue.global(qos: .userInitiated).async {
@@ -100,7 +114,22 @@ import Darwin
                     if ready == 0 || (ready < 0 && errno == EINTR) { continue }
                     if ready < 0 { break }
                     let size = Darwin.read(fd, &bytes, bytes.count)
-                    if size > 0 { let data = Data(bytes.prefix(size)); DispatchQueue.main.async { callback(data) } }
+                    if size > 0 {
+                        let reservation = outputBudget?.reserve(size, stderr: isError) ?? .allowed
+                        switch reservation {
+                        case .allowed:
+                            let data = Data(bytes.prefix(size))
+                            if !isError, let stdoutOnReader {
+                                // The protocol decoder consumes the chunk before the next pipe read.
+                                stdoutOnReader(data); outputBudget?.delivered(size)
+                            } else {
+                                DispatchQueue.main.async { callback(data); outputBudget?.delivered(size) }
+                            }
+                        case .overflow:
+                            DispatchQueue.main.async { onOutputLimit?(); self.terminate() }
+                        case .discard: break
+                        }
+                    }
                     else if size < 0 && (errno == EINTR || errno == EAGAIN) { continue }
                     else { break }
                 }
@@ -136,6 +165,7 @@ import Darwin
                     while waitpid(child, &status, 0) < 0 && errno == EINTR {}
                 } else { physicalEvidence?.invalidate("Managed child wait identity was lost; group signals and exit proof were refused.") }
                 let result: Int32 = !observed || !drained ? -1 : (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+                onTermination?(NativeProcessTermination.observed(status: status, confirmed: observed && drained))
                 onExit(result)
             }
         }
@@ -187,17 +217,45 @@ import Darwin
             _ = Darwin.kill(-group, SIGKILL)
         }
     }
+    /// What `run` throws when its own deadline stopped the process. It carries a flag, so
+    /// callers tell a slow command from a failed one without matching message text.
+    nonisolated static let timeoutKey = "nativeProcessTimedOut"
+    nonisolated static func timeoutFailure() -> NSError {
+        NSError(domain: "Silkwire", code: 1, userInfo: [NSLocalizedDescriptionKey: "The external runtime timed out; its process group was stopped. Nothing was resent.", timeoutKey: true])
+    }
+    nonisolated static func isTimeout(_ error: Error) -> Bool { (error as NSError).userInfo[timeoutKey] as? Bool == true }
     static func shutdownOwnedGroups() {
         // Application termination cannot rely on a two-second Task executing
         // after its event loop has gone away. Never leave an owned command/CLI
         // descendant behind when the host exits. This does not touch Gateway.
         for process in owned.values where process.isRunning {
             process.killTask?.cancel()
+            // A build's compiler runs in a group of its own, so the group signal alone leaves it running.
+            if process.endsTree { endDescendants(of: process.pid) }
             _ = Darwin.kill(-process.pid, SIGKILL)
             process.closeInput()
         }
     }
-    static func run(executable: String, arguments: [String], directory: URL, environment: [String: String], timeoutSeconds: Double = 120, outputLimit: Int = 1_048_576, standardSignals: Bool = false, returnInterruptedResult: Bool = false, physicalEvidence: HostLocalExecutionEvidence? = nil, sandboxedPrivate: Bool = false) async throws -> NativeProcessResult {
+    /// Ends everything `root` started, whatever its process group. Each process is paused before its
+    /// children are listed, so it can't start another or exit and orphan one while this looks.
+    /// Only live children this user owns are touched; `root` itself is left paused for the caller to end.
+    static func endDescendants(of root: pid_t) {
+        func isChild(_ pid: pid_t, of parent: pid_t) -> Bool {
+            var info = proc_bsdinfo(); let size = Int32(MemoryLayout.size(ofValue: info))
+            return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_ppid == UInt32(parent) && info.pbi_uid == getuid()
+        }
+        _ = Darwin.kill(root, SIGSTOP)
+        var parents = [root], found: [pid_t] = []
+        while let parent = parents.popLast(), found.count < 4096 {
+            var children = [pid_t](repeating: 0, count: 1024)
+            let count = proc_listchildpids(parent, &children, Int32(children.count * MemoryLayout<pid_t>.size))
+            for child in children.prefix(max(0, Int(count))) where child > 1 && child != getpid() && !found.contains(child) && isChild(child, of: parent) {
+                _ = Darwin.kill(child, SIGSTOP); found.append(child); parents.append(child)
+            }
+        }
+        for pid in found.reversed() { _ = Darwin.kill(pid, SIGKILL) }
+    }
+    static func run(executable: String, arguments: [String], directory: URL, environment: [String: String], timeoutSeconds: Double = 120, outputLimit: Int = 1_048_576, standardSignals: Bool = false, returnInterruptedResult: Bool = false, physicalEvidence: HostLocalExecutionEvidence? = nil, sandboxedPrivate: Bool = false, beforeLaunch: (@MainActor () throws -> Void)? = nil, boundedIO: Bool = false, onStdout: (@MainActor (Data) -> Void)? = nil) async throws -> NativeProcessResult {
         let run = NativeCapturedProcess()
         run.returnInterruptedResult = returnInterruptedResult
         return try await withTaskCancellationHandler(operation: {
@@ -205,7 +263,10 @@ import Darwin
             run.continuation = continuation
             if Task.isCancelled { run.continuation = nil; continuation.resume(throwing: CancellationError()); return }
             do {
-                run.process = try NativeProcess(executable: executable, arguments: arguments, directory: directory, environment: environment, standardSignals: standardSignals, physicalEvidence: physicalEvidence, sandboxedPrivate: sandboxedPrivate, stdout: { run.append($0, error: false, limit: outputLimit) }, stderr: { run.append($0, error: true, limit: outputLimit) }, onExit: { run.finish($0) })
+                // Check on the main actor at the actual spawn boundary, after any
+                // executor hops. Stop cannot interleave between this and synchronous spawn.
+                try beforeLaunch?()
+                run.process = try NativeProcess(executable: executable, arguments: arguments, directory: directory, environment: environment, standardSignals: standardSignals, physicalEvidence: physicalEvidence, sandboxedPrivate: sandboxedPrivate, outputBudget: boundedIO ? NativeProcessOutputBudget(stdout: outputLimit, stderr: outputLimit, pending: max(16_384, outputLimit)) : nil, onOutputLimit: { run.truncated = true; run.process?.terminate() }, stdout: { run.append($0, error: false, limit: outputLimit); onStdout?($0) }, stderr: { run.append($0, error: true, limit: outputLimit) }, onExit: { run.finish($0) })
                 run.process?.closeInput()
                 run.deadline = Task {
                     try? await Task.sleep(nanoseconds: UInt64(max(0.01, timeoutSeconds) * 1_000_000_000))
@@ -234,21 +295,33 @@ import Darwin
         guard let continuation else { return }
         self.continuation = nil; process = nil
         if cancelled && !returnInterruptedResult { continuation.resume(throwing: CancellationError()) }
-        else if timedOut { continuation.resume(throwing: nativeFailure("The external runtime timed out; its process group was stopped. Nothing was resent.")) }
+        else if timedOut { continuation.resume(throwing: NativeProcess.timeoutFailure()) }
         else { continuation.resume(returning: NativeProcessResult(exitCode: code, stdout: String(decoding: output, as: UTF8.self), stderr: String(decoding: errors, as: UTF8.self), truncated: truncated)) }
     }
 }
-func nativeProviderEnvironment() -> [String: String] {
+func nativeProviderEnvironment(executable: String? = nil) -> [String: String] {
     let original = ProcessInfo.processInfo.environment
     var result = Dictionary(uniqueKeysWithValues: ["USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "SECURITYSESSIONID", "__CF_USER_TEXT_ENCODING"].compactMap { key in original[key].map { (key, $0) } })
+    #if SILKWIRE_TEST_HARNESS
+    // A helper launched by a test gets the synthetic home, never the account's, both ways.
+    result["HOME"] = TestIsolation.place(.home).path
+    result["CFFIXED_USER_HOME"] = result["HOME"]
+    #else
     result["HOME"] = FileManager.default.homeDirectoryForCurrentUser.path
-    result["PATH"] = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    #endif
+    result["PATH"] = ProviderPaths.launchPATH(executable: executable)
     return result
 }
 func nativeProviderDirectory(_ name: String) throws -> URL {
-    let base = WorkspaceEnvironment.current.staging ? WorkspaceEnvironment.current.library.appendingPathComponent("Runtime") : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Silkwire Runtime")
+    #if SILKWIRE_TEST_HARNESS
+    // Test builds: inside this process's synthetic root (TestIsolation), or STOP.
+    let base = WorkspaceEnvironment.current.library.appendingPathComponent("Runtime")
+    let root = TestIsolation.admit(base.appendingPathComponent("Provider Processes/" + name, isDirectory: true), "provider runtime")
+    #else
+    let base = (WorkspaceEnvironment.current.preview || WorkspaceEnvironment.current.staging) ? WorkspaceEnvironment.current.library.appendingPathComponent("Runtime") : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Silkwire Runtime")
     let root = base.appendingPathComponent("Provider Processes/" + name, isDirectory: true)
-    guard WorkspaceEnvironment.current.permitsManagedPath(root) else { throw nativeFailure("Staging provider storage points outside its private library.") }
+    #endif
+    guard WorkspaceEnvironment.current.permitsManagedPath(root) else { throw nativeFailure("\(AppEdition.stagingWord)provider storage points outside its private library.") }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     return root
 }
@@ -260,4 +333,25 @@ private final class NativeProcessDrainControl: @unchecked Sendable {
     private var stopped = false
     var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
     func cancel() { lock.lock(); stopped = true; lock.unlock() }
+}
+
+/// Opt-in pipe bounds applied on the drain threads BEFORE allocating/enqueuing
+/// main-actor callbacks. Existing providers retain their current behavior.
+final class NativeProcessOutputBudget: @unchecked Sendable {
+    enum Reservation { case allowed, overflow, discard }
+    private let lock = NSLock()
+    private let stdoutLimit: Int, stderrLimit: Int, pendingLimit: Int
+    private var stdoutBytes = 0, stderrBytes = 0, pendingBytes = 0, exceeded = false
+    init(stdout: Int, stderr: Int, pending: Int) {
+        stdoutLimit = max(1, stdout); stderrLimit = max(1, stderr); pendingLimit = max(1, pending)
+    }
+    func reserve(_ count: Int, stderr: Bool) -> Reservation {
+        lock.lock(); defer { lock.unlock() }
+        if exceeded { return .discard }
+        let available = stderr ? stderrLimit - stderrBytes : stdoutLimit - stdoutBytes
+        guard count <= available, count <= pendingLimit - pendingBytes else { exceeded = true; return .overflow }
+        if stderr { stderrBytes += count } else { stdoutBytes += count }
+        pendingBytes += count; return .allowed
+    }
+    func delivered(_ count: Int) { lock.lock(); pendingBytes = max(0, pendingBytes - count); lock.unlock() }
 }

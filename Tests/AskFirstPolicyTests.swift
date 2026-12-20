@@ -10,7 +10,7 @@ import Foundation
             if value { print("PASS " + label) } else { failures += 1; print("FAIL: " + label) }
         }
         let settings = ComputerAccessSettings()
-        let home = "/Users/alex"
+        let home = "/Users/fixture"
         func request(_ json: String) -> ComputerRequest { try! ComputerRequest.parse("<<COMPUTER " + json + ">>")! }
         func request(_ args: [String: Any]) -> ComputerRequest { try! ComputerRequest.validate(args) }
         func decide(_ json: String, app: String? = nil, bundle: String? = nil, window: String? = nil, exists: Bool = false, settings custom: ComputerAccessSettings? = nil) -> AskFirstDecision {
@@ -29,7 +29,7 @@ import Foundation
 
         // Everything else proceeds.
         check(shell("swift Scripts/build.swift --staging", cwd: "~/Projects/silkwire") == .proceed, "builds proceed")
-        check(shell("git status && git log --oneline -5", cwd: "/Users/alex/Projects/silkwire") == .proceed, "git inspection proceeds")
+        check(shell("git status && git log --oneline -5", cwd: "/Users/fixture/Projects/silkwire") == .proceed, "git inspection proceeds")
         check(shell("curl -s https://api.github.com/repos/example-org/example-app") == .proceed, "network reads proceed")
         check(shell("brew install jq") == .proceed, "installing a tool proceeds")
         check(decide(#"{"action":"click","x":10,"y":10}"#, app: "Xcode", bundle: "com.apple.dt.Xcode", window: "Silkwire — ConversationStore.swift") == .proceed, "clicking in Xcode proceeds")
@@ -44,9 +44,9 @@ import Foundation
         // 1. Keychain and password managers.
         check(rule(shell("security find-generic-password -s github -w")) == AskFirstPolicy.credentials, "security find-generic-password asks")
         check(rule(shell("/usr/bin/security dump-keychain")) == AskFirstPolicy.credentials, "dump-keychain by full path asks")
-        check(rule(shell("op item get 'Hostinger' --fields password")) == AskFirstPolicy.credentials, "1Password CLI asks")
+        check(rule(shell("op item get 'Example Hosting' --fields password")) == AskFirstPolicy.credentials, "1Password CLI asks")
         check(rule(shell("bw unlock")) == AskFirstPolicy.credentials, "Bitwarden CLI asks")
-        check(rule(shell("cat ~/.openclaw/workspace/secrets/vps_key")) == AskFirstPolicy.credentials, "reading Jason's secrets folder asks")
+        check(rule(shell("cat ~/.openclaw/workspace/secrets/server_key")) == AskFirstPolicy.credentials, "reading Jason's secrets folder asks")
         check(rule(shell("ls ~/Library/Keychains")) == AskFirstPolicy.credentials, "the Keychains folder asks")
         check(rule(decide(#"{"action":"read","path":"~/.ssh/id_ed25519"}"#)) == AskFirstPolicy.credentials, "reading an SSH private key asks")
         check(rule(decide(#"{"action":"open","app":"1Password"}"#)) == AskFirstPolicy.credentials, "opening 1Password asks")
@@ -66,6 +66,31 @@ import Foundation
         check(shell("swift Scripts/install.swift --staging", cwd: "~/Projects/silkwire") == .proceed, "installing Staging proceeds")
         check(shell("ls \"$HOME/Library/Application Support/Silkwire Staging\"") == .proceed, "the Staging library proceeds")
         check(rule(shell("defaults read app.silkwire.native.ready.preview")) == AskFirstPolicy.stableSilkwire, "the stable bundle's defaults ask")
+
+        // 2b. A private test copy is not the stable app because its name starts with "Silkwire".
+        // Tonight's misfire: every click in the private remote test asked first.
+        func observed(_ json: String, app: String?, bundle: String?, window: String? = nil, path: String?) -> AskFirstDecision {
+            AskFirstPolicy.evaluate(ComputerActionContext(request: request(json), appName: app, bundleID: bundle, windowTitle: window, bundlePath: path, projectFolders: settings.projectFolders, home: home, defaultDirectory: home + "/Projects"), settings: settings)
+        }
+        let privateCopy = home + "/Projects/silkwire/output/staging/Silkwire Remote Test Rooms.app"
+        check(observed(#"{"action":"click","x":40,"y":40}"#, app: "Silkwire Remote Test Rooms", bundle: "app.silkwire.remote-test", window: "Silkwire · PRIVATE REMOTE TEST", path: privateCopy) == .proceed, "clicking in the private remote test copy proceeds")
+        check(observed(#"{"action":"type","text":"hello"}"#, app: "Silkwire Remote Test Rooms", bundle: "app.silkwire.remote-test", window: "Silkwire · PRIVATE REMOTE TEST", path: privateCopy) == .proceed, "typing in the private remote test copy proceeds")
+        check(observed(#"{"action":"click","x":40,"y":40}"#, app: "Silkwire Remote Test Rooms", bundle: "app.silkwire.remote-test", path: nil) == .proceed, "the private copy's bundle ID alone is enough to tell it apart")
+        check(observed(#"{"action":"click","x":40,"y":40}"#, app: "Silkwire", bundle: "app.silkwire.remote-test", path: privateCopy) == .proceed, "an observed private copy is judged by bundle and location, even if it is called just Silkwire")
+        check(observed(#"{"action":"focus","app":"Silkwire Remote Test Rooms"}"#, app: "Silkwire Remote Test Rooms", bundle: "app.silkwire.remote-test", path: privateCopy) == .proceed, "focusing the private copy by name proceeds")
+        check(observed(#"{"action":"focus","app":"app.silkwire.remote-test"}"#, app: "Silkwire Remote Test Rooms", bundle: "app.silkwire.remote-test", path: privateCopy) == .proceed, "focusing the private copy by bundle ID proceeds")
+        check(observed(#"{"action":"click","x":4,"y":4}"#, app: "Silkwire Remote OpenClaw", bundle: "app.silkwire.remote-openclaw.private-test.v1", path: home + "/Projects/silkwire/output/x.app") == .proceed, "other private test identities proceed")
+        // The real stable app stays protected: by bundle ID, by install location, by its library, by the name asked for.
+        check(rule(observed(#"{"action":"click","x":4,"y":4}"#, app: "Silkwire Dev", bundle: "app.silkwire.native.ready.preview", path: home + "/Applications/Silkwire Dev.app")) == AskFirstPolicy.stableSilkwire, "clicking in the installed stable app still asks")
+        check(rule(observed(#"{"action":"click","x":4,"y":4}"#, app: "Silkwire Preview", bundle: "app.silkwire.native.contextaccess.preview", path: nil)) == AskFirstPolicy.stableSilkwire, "the stable Preview's bundle ID asks")
+        check(rule(observed(#"{"action":"click","x":4,"y":4}"#, app: "Silkwire", bundle: "app.silkwire.native.recovery.preview", path: nil)) == AskFirstPolicy.stableSilkwire, "the stable recovery bundle ID asks")
+        check(rule(observed(#"{"action":"click","x":4,"y":4}"#, app: "Silkwire Dev", bundle: nil, path: home + "/Applications/Silkwire Dev.app")) == AskFirstPolicy.stableSilkwire, "an app installed at the stable location asks even without a bundle ID")
+        check(rule(observed(#"{"action":"click","x":4,"y":4}"#, app: "Whatever", bundle: "app.silkwire.remote-test", path: home + "/Applications/Silkwire Dev.app")) == AskFirstPolicy.stableSilkwire, "the stable install location asks whatever the bundle claims")
+        check(rule(observed(#"{"action":"click","x":4,"y":4}"#, app: "Silkwire", bundle: nil, path: nil)) == AskFirstPolicy.stableSilkwire, "an app called Silkwire that nothing else identifies still asks")
+        check(rule(observed(#"{"action":"open","app":"Silkwire"}"#, app: "Silkwire", bundle: "app.silkwire.remote-test", path: privateCopy)) == AskFirstPolicy.stableSilkwire, "asking to open “Silkwire” by name still asks (Launch Services picks the app)")
+        check(rule(observed(#"{"action":"open","app":"Silkwire Dev"}"#, app: "Silkwire Dev", bundle: nil, path: nil)) == AskFirstPolicy.stableSilkwire, "opening Silkwire Dev by name still asks")
+        check(rule(observed(#"{"action":"read","path":"~/Library/Application Support/Silkwire Native Development/workspace.json"}"#, app: nil, bundle: nil, path: nil)) == AskFirstPolicy.stableSilkwire, "the stable library still asks")
+        check(observed(#"{"action":"click","x":4,"y":4}"#, app: "Silkwire Staging", bundle: "app.silkwire.staging", path: "/Applications/Silkwire Staging.app") == .proceed, "clicking in Silkwire Staging itself proceeds")
 
         // 3. Sending email or messages.
         check(rule(decide(#"{"action":"key","keys":"cmd+return"}"#, app: "Mail", bundle: "com.apple.mail")) == AskFirstPolicy.messages, "keys in Mail ask")
@@ -91,8 +116,8 @@ import Foundation
         // 5. Deleting outside project folders.
         check(shell("rm -rf .build output/tests", cwd: "~/Projects/silkwire") == .proceed, "deleting build output inside a project proceeds")
         check(shell("rm ~/Projects/silkwire/tmp.log") == .proceed, "deleting a project file by home path proceeds")
-        check(shell("find . -name '*.o' -delete", cwd: "/Users/alex/Projects/example-app") == .proceed, "find -delete inside a project proceeds")
-        check(shell("git clean -fdx", cwd: "/Users/alex/Projects/silkwire-worktrees/agent-control") == .proceed, "git clean inside a project proceeds")
+        check(shell("find . -name '*.o' -delete", cwd: "/Users/fixture/Projects/example-app") == .proceed, "find -delete inside a project proceeds")
+        check(shell("git clean -fdx", cwd: "/Users/fixture/Projects/silkwire-worktrees/agent-control") == .proceed, "git clean inside a project proceeds")
         check(rule(shell("rm -rf ~/Documents/old")) == AskFirstPolicy.deleting, "deleting in Documents asks")
         check(rule(shell("rm -rf /")) == AskFirstPolicy.deleting, "deleting the root asks")
         check(rule(shell("rm -rf ~/Projects")) == AskFirstPolicy.deleting, "deleting the project folder itself asks")
@@ -153,31 +178,31 @@ import Foundation
         check(shell("git -C ~/Projects/silkwire push origin feature/y") == .proceed, "git -C push to an own branch proceeds")
 
         // Finding 1: using the dedicated key with -i (its real Keys/ path) does not ask under credentials.
-        let keyPath = "/Users/alex/Library/Application Support/Silkwire Staging/Computer Control/Keys/silkwire-agents"
+        let keyPath = "/Users/fixture/Library/Application Support/Silkwire Staging/Computer Control/Keys/silkwire-agents"
         check(keyPath.range(of: AskFirstPolicy.credentialPath, options: .regularExpression) != nil, "the agent key path is still a known credential path for file reads")
-        check(shell("ssh -i '\(keyPath)' deploy@vps 'tail -n 200 /var/log/nginx/access.log'") == .proceed, "reading a log with the dedicated key via -i proceeds, not asks")
+        check(shell("ssh -i '\(keyPath)' deploy@server 'tail -n 200 /var/log/nginx/access.log'") == .proceed, "reading a log with the dedicated key via -i proceeds, not asks")
         check(rule(decide(#"{"action":"read","path":"\#(keyPath)"}"#)) == AskFirstPolicy.credentials, "reading the key file itself still asks under credentials")
         check(rule(shell("cat '\(keyPath)'")) == AskFirstPolicy.credentials, "cat of the key file still asks under credentials")
 
         // Server: reads proceed; deploys, restarts, config and databases ask (local or over ssh).
-        check(shell("ssh -i ~/.ssh/silkwire-agents deploy@vps 'tail -n 200 /var/log/nginx/access.log'") == .proceed, "reading a server log proceeds")
-        check(shell("ssh vps 'systemctl status silkwire'") == .proceed, "checking service status proceeds")
-        check(shell("ssh vps 'journalctl -u app -n 100 --no-pager'") == .proceed, "reading the journal proceeds")
-        check(rule(shell("ssh vps 'systemctl restart nginx'")) == AskFirstPolicy.serverOps, "restarting a service over ssh asks")
-        check(rule(shell("ssh -i ~/.ssh/silkwire-agents deploy@vps 'sudo service nginx reload'")) == AskFirstPolicy.serverOps, "reloading a service over ssh asks")
-        check(rule(shell("ssh vps 'pm2 restart app'")) == AskFirstPolicy.serverOps, "pm2 restart over ssh asks")
-        check(rule(shell("ssh vps 'docker compose up -d'")) == AskFirstPolicy.serverOps, "docker compose up over ssh asks")
-        check(rule(shell("ssh vps 'npm run deploy'")) == AskFirstPolicy.serverOps, "a deploy over ssh asks")
-        check(rule(shell("ssh vps 'mysql -u root app -e \"DELETE FROM sessions\"'")) == AskFirstPolicy.serverOps, "a database client over ssh asks")
-        check(rule(shell("ssh vps 'pg_dump app > backup.sql'")) == AskFirstPolicy.serverOps, "a database dump over ssh asks")
-        check(rule(shell("ssh vps 'sudo -u postgres psql -c \"DROP TABLE sessions\"'")) == AskFirstPolicy.serverOps, "sudo -u postgres psql still asks (the -u value is not mistaken for the command)")
-        check(rule(shell("ssh vps 'docker-compose -f /srv/app/compose.yml up -d'")) == AskFirstPolicy.serverOps, "docker-compose with a -f file before the action asks")
-        check(rule(shell("ssh vps 'systemctl -H other restart app'")) == AskFirstPolicy.serverOps, "systemctl with a value-flag before the action asks")
-        check(rule(shell("ssh vps 'git -C /srv/app push --force origin main'")) == AskFirstPolicy.githubProtected, "a protected git push run on the server asks")
-        check(rule(shell("ssh vps 'sudo sed -i s/x/y/ /etc/nginx/nginx.conf'")) == AskFirstPolicy.serverOps, "editing /etc config over ssh asks")
-        check(rule(shell("ssh vps 'echo cfg | sudo tee /etc/app/config.toml'")) == AskFirstPolicy.serverOps, "writing /etc config over ssh asks")
+        check(shell("ssh -i ~/.ssh/silkwire-agents deploy@server 'tail -n 200 /var/log/nginx/access.log'") == .proceed, "reading a server log proceeds")
+        check(shell("ssh server 'systemctl status silkwire'") == .proceed, "checking service status proceeds")
+        check(shell("ssh server 'journalctl -u app -n 100 --no-pager'") == .proceed, "reading the journal proceeds")
+        check(rule(shell("ssh server 'systemctl restart nginx'")) == AskFirstPolicy.serverOps, "restarting a service over ssh asks")
+        check(rule(shell("ssh -i ~/.ssh/silkwire-agents deploy@server 'sudo service nginx reload'")) == AskFirstPolicy.serverOps, "reloading a service over ssh asks")
+        check(rule(shell("ssh server 'pm2 restart app'")) == AskFirstPolicy.serverOps, "pm2 restart over ssh asks")
+        check(rule(shell("ssh server 'docker compose up -d'")) == AskFirstPolicy.serverOps, "docker compose up over ssh asks")
+        check(rule(shell("ssh server 'npm run deploy'")) == AskFirstPolicy.serverOps, "a deploy over ssh asks")
+        check(rule(shell("ssh server 'mysql -u root app -e \"DELETE FROM sessions\"'")) == AskFirstPolicy.serverOps, "a database client over ssh asks")
+        check(rule(shell("ssh server 'pg_dump app > backup.sql'")) == AskFirstPolicy.serverOps, "a database dump over ssh asks")
+        check(rule(shell("ssh server 'sudo -u postgres psql -c \"DROP TABLE sessions\"'")) == AskFirstPolicy.serverOps, "sudo -u postgres psql still asks (the -u value is not mistaken for the command)")
+        check(rule(shell("ssh server 'docker-compose -f /srv/app/compose.yml up -d'")) == AskFirstPolicy.serverOps, "docker-compose with a -f file before the action asks")
+        check(rule(shell("ssh server 'systemctl -H other restart app'")) == AskFirstPolicy.serverOps, "systemctl with a value-flag before the action asks")
+        check(rule(shell("ssh server 'git -C /srv/app push --force origin main'")) == AskFirstPolicy.githubProtected, "a protected git push run on the server asks")
+        check(rule(shell("ssh server 'sudo sed -i s/x/y/ /etc/nginx/nginx.conf'")) == AskFirstPolicy.serverOps, "editing /etc config over ssh asks")
+        check(rule(shell("ssh server 'echo cfg | sudo tee /etc/app/config.toml'")) == AskFirstPolicy.serverOps, "writing /etc config over ssh asks")
         check(rule(shell("systemctl restart app")) == AskFirstPolicy.serverOps, "restarting a service locally also asks")
-        check(shell("ssh vps 'ls -la /var/www && cat /var/www/app/version.txt'") == .proceed, "listing and reading files over ssh proceeds")
+        check(shell("ssh server 'ls -la /var/www && cat /var/www/app/version.txt'") == .proceed, "listing and reading files over ssh proceeds")
 
         // Disconnecting a connection refuses its commands (hard block, not a prompt).
         check(AskFirstPolicy.blockedConnection(ComputerActionContext(request: request(["action":"shell","command":"git push origin feature/x"])), settings: settings) == nil, "GitHub commands are allowed while connected")
@@ -185,8 +210,8 @@ import Foundation
         check(AskFirstPolicy.blockedConnection(ComputerActionContext(request: request(["action":"shell","command":"gh pr create"])), settings: offGitHub)?.id == AskFirstPolicy.github, "a disconnected GitHub refuses gh")
         check(AskFirstPolicy.blockedConnection(ComputerActionContext(request: request(["action":"shell","command":"git commit -am wip"])), settings: offGitHub) == nil, "a disconnected GitHub still allows local git")
         var offServer = ComputerAccessSettings(); offServer.disabledConnections = [AskFirstPolicy.server]
-        check(AskFirstPolicy.blockedConnection(ComputerActionContext(request: request(["action":"shell","command":"ssh vps uptime"])), settings: offServer)?.id == AskFirstPolicy.server, "a disconnected server refuses ssh")
-        check(AskFirstPolicy.blockedConnection(ComputerActionContext(request: request(["action":"shell","command":"rsync -a ./x deploy@vps:/srv/x"])), settings: offServer)?.id == AskFirstPolicy.server, "a disconnected server refuses remote rsync")
+        check(AskFirstPolicy.blockedConnection(ComputerActionContext(request: request(["action":"shell","command":"ssh server uptime"])), settings: offServer)?.id == AskFirstPolicy.server, "a disconnected server refuses ssh")
+        check(AskFirstPolicy.blockedConnection(ComputerActionContext(request: request(["action":"shell","command":"rsync -a ./x deploy@server:/srv/x"])), settings: offServer)?.id == AskFirstPolicy.server, "a disconnected server refuses remote rsync")
         check(AskFirstPolicy.blockedConnection(ComputerActionContext(request: request(["action":"shell","command":"rsync -a ./x ./y"])), settings: offServer) == nil, "a disconnected server still allows local rsync")
         let savedConn = try JSONDecoder().decode(ComputerAccessSettings.self, from: JSONEncoder().encode(offServer))
         check(savedConn.disabledConnections == [AskFirstPolicy.server], "disconnected connections are saved")

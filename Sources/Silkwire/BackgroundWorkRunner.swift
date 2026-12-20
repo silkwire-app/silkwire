@@ -189,6 +189,12 @@ import Foundation
         return true
     }
 
+    /// Cut off by the app closing, with no outcome recorded, no Stop, and a step still allowed:
+    /// the only saved state a host may start again.
+    func interrupted(_ id: UUID) -> Bool {
+        guard !closed, !closing, !storageFailed, let item = values[id], item.state == .paused, workers[id] == nil, !stopRequests.contains(id) else { return false }
+        return [.restart, .reconciliation].contains(item.pause) && item.note.isEmpty && item.attempts < item.limits.totalSteps
+    }
     /// Immediate IN-PROCESS fence, callable by a UI action before creating a Task.
     /// The host must still await cancel() and report any durability failure.
     /// This is not an acknowledgement that a cancelled state reached the disk.

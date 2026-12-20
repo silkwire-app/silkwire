@@ -20,7 +20,7 @@ import Darwin
         try Data(original.utf8).write(to: source.appendingPathComponent("README.md"))
         try Data(".cache/\nprogram-*\n".utf8).write(to: source.appendingPathComponent(".gitignore"))
         let environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
-        for args in [["init"], ["add", "."], ["-c", "user.name=Synthetic Acceptance", "-c", "user.email=fixture@invalid.local", "commit", "-m", "Synthetic trusted room fixture"]] {
+        for args in [["init"], ["add", "."], ["-c", "user.name=Synthetic Acceptance", "-c", "user.email=fixture@example.com", "commit", "-m", "Synthetic trusted room fixture"]] {
             let value = try await NativeProcess.run(executable: "/usr/bin/git", arguments: args, directory: source, environment: environment)
             guard value.exitCode == 0 else { throw nativeFailure("Cannot prepare synthetic trusted-room Git source.") }
         }

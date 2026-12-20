@@ -9,6 +9,8 @@ struct ComputerTarget: Equatable {
     var appName: String?
     var bundleID: String?
     var windowTitle: String?
+    /// The app bundle on disk: the ask-first list tells the stable app from a private copy by it.
+    var bundlePath: String? = nil
 }
 /// A screenshot for the agent: PNG, its frame in global screen points, and image pixels per point.
 struct ComputerScreenshot {
@@ -110,14 +112,14 @@ struct ComputerScreenshot {
            let window = Self.windowAt(CGPoint(x: x, y: y)), let pid = window[kCGWindowOwnerPID as String] as? pid_t {
             let app = NSRunningApplication(processIdentifier: pid)
             let listed = (window[kCGWindowName as String] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            return ComputerTarget(appName: app?.localizedName ?? window[kCGWindowOwnerName as String] as? String, bundleID: app?.bundleIdentifier, windowTitle: listed ?? Self.windowTitle(at: CGPoint(x: x, y: y), pid: pid))
+            return ComputerTarget(appName: app?.localizedName ?? window[kCGWindowOwnerName as String] as? String, bundleID: app?.bundleIdentifier, windowTitle: listed ?? Self.windowTitle(at: CGPoint(x: x, y: y), pid: pid), bundlePath: app?.bundleURL?.path)
         }
         if let name = request.app {
             let app = Self.runningApp(name)
-            return ComputerTarget(appName: app?.localizedName ?? name, bundleID: app?.bundleIdentifier, windowTitle: request.window)
+            return ComputerTarget(appName: app?.localizedName ?? name, bundleID: app?.bundleIdentifier, windowTitle: request.window, bundlePath: app?.bundleURL?.path)
         }
         if [.type, .key, .tree].contains(request.action), let app = NSWorkspace.shared.frontmostApplication {
-            return ComputerTarget(appName: app.localizedName, bundleID: app.bundleIdentifier, windowTitle: Self.focusedWindowTitle(app.processIdentifier))
+            return ComputerTarget(appName: app.localizedName, bundleID: app.bundleIdentifier, windowTitle: Self.focusedWindowTitle(app.processIdentifier), bundlePath: app.bundleURL?.path)
         }
         return ComputerTarget()
     }
@@ -131,7 +133,7 @@ struct ComputerScreenshot {
             do { return try await peekabooScreenshot(peekaboo, app: app, window: window) }
             catch { peekabooError = limitedUTF16(error.localizedDescription, to: 160) }
         }
-        guard Self.screenRecordingGranted else { throw nativeFailure("Screen Recording permission is needed: System Settings → Privacy & Security → Screen Recording → Silkwire Staging. Nothing was captured." + (peekabooError.map { " Peekaboo also failed: " + $0 } ?? "")) }
+        guard Self.screenRecordingGranted else { throw nativeFailure("Screen Recording permission is needed: System Settings → Privacy & Security → Screen Recording → \(AppEdition.displayName). Nothing was captured." + (peekabooError.map { " Peekaboo also failed: " + $0 } ?? "")) }
         var shot = try await nativeScreenshot(app: app, window: window)
         if let peekabooError { shot.backend += " (Peekaboo failed: \(peekabooError))" }
         return shot
@@ -202,7 +204,10 @@ struct ComputerScreenshot {
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             let data = NSMutableData()
             if let scaled = context.makeImage(), let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) {
-                CGImageDestinationAddImage(destination, scaled, nil)
+                // picture-viewer-1: the PNG records its scale (pixels per point of the screen), so
+                // the picture viewer can show it at the size it had on screen.
+                let dpi = frame.width > 0 ? 72 * Double(width) / frame.width : 72
+                CGImageDestinationAddImage(destination, scaled, [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi] as CFDictionary)
                 if CGImageDestinationFinalize(destination), data.length <= 1_900_000 {
                     return ComputerScreenshot(png: data as Data, frame: frame, scale: frame.width > 0 ? Double(width) / frame.width : 1, backend: backend)
                 }
@@ -218,7 +223,7 @@ struct ComputerScreenshot {
     func perform(_ request: ComputerRequest, shouldContinue: @escaping @MainActor () -> Bool) async throws -> [String: Any] {
         switch request.action {
         case .click, .doubleClick, .rightClick, .drag, .scroll, .type, .key:
-            guard Self.accessibilityGranted else { throw nativeFailure("Accessibility permission is needed to move the pointer and type: System Settings → Privacy & Security → Accessibility → Silkwire Staging. Nothing was done.") }
+            guard Self.accessibilityGranted else { throw nativeFailure("Accessibility permission is needed to move the pointer and type: System Settings → Privacy & Security → Accessibility → \(AppEdition.displayName). Nothing was done.") }
             return try await input(request, shouldContinue: shouldContinue)
         case .open: return try await open(request)
         case .focus: return try await focus(request)
@@ -244,7 +249,7 @@ struct ComputerScreenshot {
     }
     private func input(_ request: ComputerRequest, shouldContinue: @escaping @MainActor () -> Bool) async throws -> [String: Any] {
         func pause() async throws { try await Task.sleep(for: .milliseconds(35)) }
-        func interrupted(_ done: String) -> [String: Any] { ["interrupted": true, "performed": done, "note": "Jason took the wheel; the rest of this action did not happen. Wait for the next result before continuing."] }
+        func interrupted(_ done: String) -> [String: Any] { ["interrupted": true, "performed": done, "note": "The user took the wheel; the rest of this action did not happen. Wait for the next result before continuing."] }
         let point = CGPoint(x: request.x ?? 0, y: request.y ?? 0)
         guard shouldContinue() else { return interrupted("nothing") }
         switch request.action {
@@ -366,7 +371,7 @@ struct ComputerScreenshot {
                 return ["tree": limitedUTF16(result.stdout, to: 24_000), "truncated": result.stdout.utf16.count > 24_000, "backend": "Peekaboo"]
             }
         }
-        guard Self.accessibilityGranted else { throw nativeFailure("Accessibility permission is needed to read UI elements: System Settings → Privacy & Security → Accessibility → Silkwire Staging.") }
+        guard Self.accessibilityGranted else { throw nativeFailure("Accessibility permission is needed to read UI elements: System Settings → Privacy & Security → Accessibility → \(AppEdition.displayName).") }
         guard let app = request.app.flatMap(Self.runningApp) ?? NSWorkspace.shared.frontmostApplication else { throw nativeFailure("\(request.app ?? "That app") is not running.") }
         // Off the main thread, so a hung app cannot freeze the banner's Stop or takeover detection.
         let pid = app.processIdentifier, depth = request.depth
@@ -426,14 +431,14 @@ enum HostLane {
     }
     /// Runs under a login zsh so Jason's PATH and tools apply. Full output is saved
     /// to `logDirectory`; the agent gets a bounded head and tail plus that path.
-    static func shell(_ request: ComputerRequest, logDirectory: URL) async throws -> [String: Any] {
+    static func shell(_ request: ComputerRequest, logDirectory: URL, beforeLaunch: (@MainActor () throws -> Void)? = nil) async throws -> [String: Any] {
         let directory = URL(fileURLWithPath: ComputerRequest.expand(request.cwd ?? defaultDirectory()))
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue else { throw nativeFailure("The working directory \(directory.path) does not exist. Nothing ran.") }
         let started = Date()
         let timeout = request.timeout ?? 900
         let result: NativeProcessResult
-        do { result = try await NativeProcess.run(executable: "/bin/zsh", arguments: ["-l", "-c", request.command ?? ""], directory: directory, environment: environment(), timeoutSeconds: Double(timeout), outputLimit: 32 * 1024 * 1024, standardSignals: true, returnInterruptedResult: true) }
+        do { result = try await NativeProcess.run(executable: "/bin/zsh", arguments: ["-l", "-c", request.command ?? ""], directory: directory, environment: environment(), timeoutSeconds: Double(timeout), outputLimit: 32 * 1024 * 1024, standardSignals: true, returnInterruptedResult: true, beforeLaunch: beforeLaunch) }
         catch is CancellationError { throw CancellationError() }
         catch { throw nativeFailure(Task.isCancelled ? "Stopped." : "The command did not finish within \(timeout) s (or could not start); its process group was stopped. Raise timeout (up to 3600) or run it in the background. \(error.localizedDescription)") }
         let id = UUID().uuidString.lowercased()

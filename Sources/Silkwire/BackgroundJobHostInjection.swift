@@ -25,11 +25,13 @@ import Foundation
         builderStorageRoot: URL, authorize: @escaping BackgroundWorkEngine.Authorize,
         resolve: @escaping HostBackgroundExecution.Resolve, plan: @escaping HostNativeBuilderJobs.Plan,
         verifyExit: @escaping HostNativeBuilderJobs.VerifyExit,
-        verifyRecovery: @escaping BackgroundJobHostRecovery.Verify) async throws -> any BackgroundJobHost {
+        verifyRecovery: @escaping BackgroundJobHostRecovery.Verify, retainClaim: @escaping (HostJobRequest) throws -> Void = { _ in }, claims: RepositoryClaims? = nil) async throws -> any BackgroundJobHost {
         if let existing = hosts[originatingConversationID] { return existing }
         let native = HostNativeBuilderJobs(coordinator: ownership, storageRoot: builderStorageRoot, plan: plan, verifyExit: verifyExit)
-        let execution = HostBackgroundExecution(coordinator: ownership, resolve: resolve, cancel: native.cancel, join: native.join)
-        let host = try await HostBackgroundJobService.open(storage: storage, execution: execution, verifyRecovery: verifyRecovery, authorize: authorize, execute: native.execute)
+        let execution = HostBackgroundExecution(coordinator: ownership, resolve: resolve, cancel: native.cancel, join: native.join, didJoin: { context,exit,status in
+            try claims?.completeJob(context.item.id,confirmed:exit.permitsRelease,status:status)
+        })
+        let host = try await HostBackgroundJobService.open(storage: storage, execution: execution, verifyRecovery: verifyRecovery, authorize: authorize, execute: native.execute, retainClaim:retainClaim, resumeClaim:{ try claims?.resumeJob($0) }, stopClaim:{ try claims?.stoppingJob($0) }, undispatchedStop:{ try claims?.completeJob($0,confirmed:true,status:"stopped") })
         try register(host, originatingConversationID: originatingConversationID)
         return host
     }

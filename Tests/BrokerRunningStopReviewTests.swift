@@ -72,7 +72,7 @@ import Darwin
             try original.write(to: source.appendingPathComponent("README.md"))
             try Data("output/\n".utf8).write(to: source.appendingPathComponent(".gitignore"))
             let environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"]
-            for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "-c", "commit.gpgsign=false", "commit", "-m", "Synthetic Stop source"]] {
+            for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "Synthetic Stop source"]] {
                 let result = try await NativeProcess.run(executable: "/usr/bin/git", arguments: args, directory: source, environment: environment)
                 guard result.exitCode == 0 else { throw nativeFailure("Synthetic Git preparation failed") }
             }

@@ -43,7 +43,7 @@ struct VaultImportSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button { choose() } label: { if scanning { ProgressView().controlSize(.small) } else { Text("Choose vault…") } }
-                    .buttonStyle(.borderedProminent).disabled(scanning)
+                    .buttonStyle(.borderedProminent).filledControl().disabled(scanning)
             }
         }
     }
@@ -61,7 +61,7 @@ struct VaultImportSheet: View {
             Picker("What to import", selection: $wholeVault) {
                 Text("The whole vault").tag(true)
                 Text("Only some folders").tag(false)
-            }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            }.pickerStyle(.segmented).labelsHidden().fixedSize().filledControl()
             Text(wholeVault ? "Every note in the vault, including notes that aren't in any folder." : "Only notes inside the folders you tick below.")
                 .font(.caption).foregroundStyle(.secondary)
             if !wholeVault {
@@ -97,7 +97,7 @@ struct VaultImportSheet: View {
                     let result = store.importVaultNotes(picked, vaultName: scan.vaultName, vaultID: scan.vaultID)
                     report = result
                     if result.added + result.updated == 0 && !result.failed.isEmpty { error = "Nothing was imported. The library could not be saved." }
-                }.buttonStyle(.borderedProminent).disabled(picked.isEmpty || store.storageError != nil).keyboardShortcut(.defaultAction)
+                }.buttonStyle(.borderedProminent).filledControl().disabled(picked.isEmpty || store.storageError != nil).keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -109,7 +109,7 @@ struct VaultImportSheet: View {
                 Text("These were edited in Alexandria since the last import, so your Alexandria version was kept: " + report.keptLocalEdits.prefix(6).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Text("Importing more later is safe: unchanged notes are skipped and nothing edited here is overwritten.").font(.caption).foregroundStyle(.secondary)
-            HStack { Spacer(); Button("Open the Vaults shelf") { opened(nil); dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction) }
+            HStack { Spacer(); Button("Open the Vaults shelf") { opened(nil); dismiss() }.buttonStyle(.borderedProminent).filledControl().keyboardShortcut(.defaultAction) }
         }
     }
 

@@ -1,7 +1,22 @@
 import Foundation
 
+@MainActor private final class ProjectMemoryFixtureTransport: NativeAgentTransport {
+    static var prompts: [String] = []
+    var eventHandler: ((NativeAgentEvent) -> Void)?
+    var identity: ProviderIdentity?
+    func connect(_ saved: ProviderIdentity?, capabilities: String) async throws -> ProviderIdentity {
+        let value = saved ?? ProviderIdentity(id: UUID().uuidString, started: false); identity = value; return value
+    }
+    func send(text: String, requestID: String, attachments: [Attachment], capabilities: String) async throws {
+        Self.prompts.append(text); eventHandler?(.delta("Synthetic memory answer.")); eventHandler?(.finished(status: "completed", message: nil))
+    }
+    func stop() async throws {}
+    func stopPrevious() async throws {}
+    func close() {}
+    func connectionDetail() async throws -> ConnectionDetail { throw nativeFailure("Synthetic provider") }
+}
 @main struct ProjectMemoryTests {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         func check(_ value: Bool, _ label: String) { guard value else { fatalError("FAIL: " + label) }; print("PASS: " + label) }
         let now = Date(timeIntervalSince1970: 1_793_275_200)
         let room = UUID()
@@ -39,18 +54,35 @@ import Foundation
         check(crowded.filter(ProjectMemory.isRecord).count == many.count, "briefing limits never trim stored knowledge")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ProjectMemoryTests-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = ConversationStore(directory: root)
+        let store = ConversationStore(directory: root, transportFactory: { _, _ in ProjectMemoryFixtureTransport() })
+        // Since cd2d862 a fresh library starts with a bare placeholder (no live teammates). This
+        // fixture needs the default team, so it chooses it the way the person would: an edit.
+        var team = store.activeProject!; team.autoPlaceholder = nil
+        precondition(store.updateProject(team, reconnect: false) && ConversationStore.liveTeam(store.activeProject!) == Project().participants, "Fixture team must be live")
         check(store.refreshProjectMemory(), "an empty project receives a saved Recent briefing")
-        check(store.alexandriaContinuityContext.contains("No curated notes"), "a newly joined teammate receives an honest empty-memory briefing")
+        check(store.alexandriaContinuityContext.isEmpty && store.libraryPages.contains { $0.title == ProjectMemory.recentTitle && $0.body.contains("No curated notes") }, "empty briefing pages stay saved but consume no dispatch space")
         let request = UUID().uuidString
-        store.conversation.messages.append(Message(author: "Eve", text: "<<REMEMBER {\"kind\":\"decision\",\"text\":\"Recent accompanies every prompt.\"}>>", state: "completed", requestId: request))
+        store.conversation.messages.append(Message(author: names["eve"]!, text: "<<REMEMBER {\"kind\":\"decision\",\"text\":\"Recent accompanies every prompt.\"}>>", state: "completed", requestId: request))
         store.captureMemory(request: request, agent: "eve")
         check(store.alexandriaContinuityContext.contains("Recent accompanies every prompt."), "saved memory enters the shared briefing immediately")
         check(store.libraryPages.contains { $0.body.contains(request) && ProjectMemory.isRecord($0) }, "captured notes have source-linked archival pages")
         let snapshot = try JSONDecoder().decode(ConversationWorkspace.self, from: Data(contentsOf: root.appendingPathComponent("workspace.json")))
         check(snapshot.projects.first { $0.id == store.activeProject!.id }?.library == store.libraryPages, "briefing, source notes and index reach durable storage together")
-        let source = try String(contentsOfFile: "Sources/Silkwire/ConversationStore.swift", encoding: .utf8)
-        check(source.contains("guard refreshProjectMemory(persist: false) else { return }") && source.contains("ProjectMemory.recall(libraryPages, query: text)"), "normal dispatch includes automatic refresh and relevant archive recall")
+        store.conversation.recipient = "codex"; store.conversation.conversationRounds = 1
+        store.completionHandler = { _ in }; store.connect()
+        for _ in 0..<800 {
+            if !store.connecting && store.seats["codex"]?.state == "connected" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        store.conversation.draft = "What is our saved Recent decision?"; store.send()
+        for _ in 0..<800 {
+            if !ProjectMemoryFixtureTransport.prompts.isEmpty && !store.busy { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        check(ProjectMemoryFixtureTransport.prompts.last?.contains("Recent accompanies every prompt.") == true
+              && store.conversation.memoryDeliveries?.last?.manifest.notes.isEmpty == false,
+              "normal dispatch supplies saved memory to the actual fake transport and delivery manifest")
+        store.shutdown()
         print("PASS: three-layer memory checks; no live agents or cloud services used")
     }
 }

@@ -9,7 +9,7 @@ import CoreGraphics
         guard let path = ProcessInfo.processInfo.environment["SILKWIRE_SMOKE_FIXTURE"],
               path.hasPrefix(files.currentDirectoryPath + "/output/acceptance-") else { throw nativeFailure("Select an isolated acceptance fixture, never the owner library.") }
         let fixture = URL(fileURLWithPath:path).appendingPathComponent("workspace.json")
-        let original = try JSONDecoder().decode(ConversationWorkspace.self, from:Data(contentsOf:fixture))
+        let original = try JSONWorkspacePersister.load(from: fixture)
         let directory = URL(fileURLWithPath:files.currentDirectoryPath).appendingPathComponent("output/installed-smoke-\(UUID())")
         try files.createDirectory(at:directory, withIntermediateDirectories:true)
         try Data(contentsOf:fixture).write(to:directory.appendingPathComponent("workspace.json"))
@@ -42,7 +42,7 @@ import CoreGraphics
         guard app.terminate() else { throw nativeFailure("Could not request normal shutdown of the isolated installed instance.") }
         for _ in 0..<100 { if app.isTerminated { break }; try await Task.sleep(for:.milliseconds(100)) }
         guard app.isTerminated else { throw nativeFailure("Isolated installed app did not finish normal shutdown.") }
-        let saved = try JSONDecoder().decode(ConversationWorkspace.self, from:Data(contentsOf:directory.appendingPathComponent("workspace.json")))
+        let saved = try JSONWorkspacePersister.load(from: directory.appendingPathComponent("workspace.json"))
         let reopenedApp = try await NSWorkspace.shared.openApplication(at: appURL, configuration: configuration)
         defer { if !reopenedApp.isTerminated { reopenedApp.terminate() } }
         try await Task.sleep(for: .seconds(1))
@@ -52,7 +52,7 @@ import CoreGraphics
         guard reopenedApp.terminate() else { throw nativeFailure("Reopened isolated app did not accept normal shutdown.") }
         for _ in 0..<100 { if reopenedApp.isTerminated { break }; try await Task.sleep(for: .milliseconds(100)) }
         guard reopenedApp.isTerminated else { throw nativeFailure("Reopened isolated app did not finish normal shutdown.") }
-        let reopened = try JSONDecoder().decode(ConversationWorkspace.self, from: Data(contentsOf: directory.appendingPathComponent("workspace.json")))
+        let reopened = try JSONWorkspacePersister.load(from: directory.appendingPathComponent("workspace.json"))
         for saved in [saved, reopened] {
         try saved.validate()
         guard saved.activeID == original.activeID, saved.conversations.map(\.id) == original.conversations.map(\.id), saved.projects == original.projects else { throw nativeFailure("Installed app changed fixture Project/conversation identities.") }

@@ -93,3 +93,26 @@ Evidence: `output/context-access/`.
 - The reported beach-ball incident was sampled from the existing Dev process. That sample showed an AppKit menu-tracking wait, not a demonstrated application deadlock or memory-pressure event. The trigger remains unconfirmed; the sample is retained. This preview is not claimed to fix that incident.
 
 Reproducible commands are in the repository build/test scripts. Live reader/review suites are explicitly selected, synthetic and use existing included accounts. Fresh-account onboarding and the remaining wishlist increments above are not represented as verified.
+
+## Live-provider suites are opt-in
+
+`ClaudeConcurrencyLiveTests`, `ClaudeLongHistoryLiveTests`, `NativeProjectReaderLiveTests`
+and `NativeProviderLiveTests` send synthetic prompts through the Claude, Codex and
+OpenClaw command-line tools signed in on this Mac. Each one runs only with
+`SILKWIRE_LIVE_PROVIDER_TESTS=1` (exactly `1`). Otherwise its first statement prints
+`SKIPPED: <suite>, live providers not enabled.` and exits 77, before any provider
+object or process exists. This also applies when the suite is named directly, for
+example `swift Scripts/test.swift NativeProviderLiveTests`, or through
+`swift Tests/run-transports.swift --live`.
+
+`Scripts/test.swift` records exit 77 as `"skipped": true` in `results.json`, prints
+`SUITE SKIPPED`, and lists it as `skipped` in the summary. A run with no failures but at
+least one skipped suite ends with `SKIPPED: …` and exits 77, never `PASS`. A failure
+still exits 1.
+
+`LiveProviderOptInTests` compiles the four real suite files and runs each one with the
+opt-in absent, empty and set to near-miss values. Every run must exit 77, print only
+the skip line, and neither fork nor spawn. Each suite runs with `RLIMIT_NPROC` 1, so
+even a regressed gate cannot start a provider, and the kernel's kqueue fork/exec
+events are recorded. Controls using `/usr/bin/true` show that the detector sees a
+spawn and that the limit refuses one. The test never sets the opt-in to `1`.

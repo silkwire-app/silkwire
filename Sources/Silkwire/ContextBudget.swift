@@ -14,8 +14,8 @@ enum ContextBudget {
     static let warningFraction = 0.75
     static let recentShare = 0.75
     static let condensedAuthor = "Silkwire"
-    static let trimNote = "\n[Silkwire trimmed the rest of this long message for length; the full message is saved on Jason's Mac.]"
-    static let condensedHeader = "EARLIER CONVERSATION, CONDENSED BY SILKWIRE. Short excerpts of older messages; the full transcript remains saved on Jason's Mac."
+    static let trimNote = "\n[Silkwire trimmed the rest of this long message for length; the full message is saved on the user's Mac.]"
+    static let condensedHeader = "EARLIER CONVERSATION, CONDENSED BY SILKWIRE. Short excerpts of older messages; the full transcript remains saved on the user's Mac."
     static let shortTrimNote = " [trimmed]"
 
     // History gets what remains of the prompt cap after fixed parts, with
@@ -24,9 +24,26 @@ enum ContextBudget {
         min(historyLimit, max(1_500, Int(Double(promptCap - fixedPromptSize - 800) * 0.8)))
     }
 
-    // Every room transport (Claude, Codex, Eve) refuses text over this size.
+    // The default send limit: Eve, remote teammates and background jobs refuse text over it.
     static let promptCap = 32_000
+    /// limits-1: the ceiling for one prompt to each teammate. A ceiling, not a target: the
+    /// room still sends only what a turn needs (room history stays under `historyLimit`).
+    /// 100,000 only where the provider was confirmed to accept it:
+    /// - Claude: Claude Code passes the prompt through; Anthropic's current models take
+    ///   1M tokens of context (100,000 characters is about 25,000–35,000 tokens).
+    /// - Codex: its app-server accepted a 100,000-character turn offline and refuses only
+    ///   past 1,048,576 characters (`max_chars`, Codex 0.172.0).
+    /// Grok stays at 32,000: his helper needs a sign-in before it opens a session, so it
+    /// couldn't be checked. Eve stays at 32,000 (Jason's decision).
+    static let largePromptCap = 100_000
+    /// An OpenRouter teammate's turn is framed JSON whose content OpenRouterTurn keeps within its
+    /// own 48,000-character budget, so the frame alone needs room for escapes.
+    static func promptCap(for agent: String) -> Int { OpenRouterSeat.owns(agent) ? OpenRouterTurn.framedCap : ["claude", "codex"].contains(agent) ? largePromptCap : promptCap }
     static let resultNote = "\n[Silkwire shortened this result to fit the reply limit. Ask for a narrower range or fewer lines.]"
+    /// limits-1: says what was left out, so nothing is dropped silently.
+    static func resultNote(kept: Int, total: Int) -> String {
+        "\n[Silkwire shortened this result to fit the reply limit: it left out the last \((total - kept).formatted()) of \(total.formatted()) characters. Ask for a narrower range or fewer lines.]"
+    }
 
     // Measures the real assembled prompt (JSON escaping and all) and shrinks the
     // history allowance until it fits, so a long room never blocks a send.
@@ -48,6 +65,9 @@ enum ContextBudget {
     }
 
     static let omittedNote = "\n[Silkwire left this result out because the instructions alone filled the reply limit. Ask for a narrower range or fewer lines.]\n"
+    static func omittedNote(result: Int, instructions: Int) -> String {
+        "\n[Silkwire left this result out (\(result.formatted()) characters) because the instructions alone filled the reply limit; the instructions above were also shortened from \(instructions.formatted()) characters. Ask for a narrower range or fewer lines.]\n"
+    }
 
     // Clips by UTF-16 length (what transports measure), never splitting a character.
     static func clipUTF16(_ text: String, to limit: Int) -> String {
@@ -63,10 +83,12 @@ enum ContextBudget {
     static func fitFollowUp(prefix: String, result: String, suffix: String, cap: Int = promptCap) -> String {
         let whole = prefix + result + suffix
         guard whole.utf16.count > cap else { return whole }
-        let room = cap - prefix.utf16.count - suffix.utf16.count - resultNote.utf16.count
-        if room > 0 { return prefix + clipUTF16(result, to: room) + resultNote + suffix }
-        let space = max(0, cap - suffix.utf16.count - omittedNote.utf16.count)
-        return clipUTF16(prefix, to: space) + omittedNote + suffix
+        let total = result.utf16.count
+        let room = cap - prefix.utf16.count - suffix.utf16.count - resultNote(kept: 0, total: total).utf16.count
+        if room > 0 { let kept = clipUTF16(result, to: room); return prefix + kept + resultNote(kept: kept.utf16.count, total: total) + suffix }
+        let note = omittedNote(result: total, instructions: prefix.utf16.count)
+        let space = max(0, cap - suffix.utf16.count - note.utf16.count)
+        return clipUTF16(prefix, to: space) + note + suffix
     }
 
     enum Level: String, Equatable { case comfortable, low, compacted }

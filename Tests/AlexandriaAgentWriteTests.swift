@@ -4,11 +4,17 @@ import Foundation
     @MainActor static func main() throws {
         var failures = 0
         func check(_ value: Bool, _ label: String) { if value { print("PASS: " + label) } else { failures += 1; print("FAIL: " + label) } }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("AlexandriaAgentWriteTests-" + UUID().uuidString).resolvingSymlinksInPath()
+        let root = SilkwireTemporary.directory.appendingPathComponent("AlexandriaAgentWriteTests-" + UUID().uuidString).resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ConversationStore(directory: root)
+        // Since cd2d862 a fresh library starts with a bare placeholder (no live teammates). This
+        // fixture needs the default team, so it chooses it the way the person would: an edit.
+        var team = store.activeProject!; team.autoPlaceholder = nil
+        precondition(store.updateProject(team, reconnect: false) && ConversationStore.liveTeam(store.activeProject!) == Project().participants, "Fixture team must be live")
         func json(_ object: [String: Any]) -> String { String(data: try! JSONSerialization.data(withJSONObject: object), encoding: .utf8)! }
         @discardableResult func reply(_ author: String, _ agent: String, _ text: String) -> Message {
+            // Model a current provider reply; page titles and saved user text stay verbatim.
+            let author = names[agent] ?? author
             let request = UUID().uuidString
             store.conversation.messages.append(Message(author: author, text: text, state: "completed", requestId: request))
             store.captureMemory(request: request, agent: agent)
@@ -16,7 +22,9 @@ import Foundation
         }
 
         // Capability is offered even before any page exists.
-        check(store.alexandriaWriteContext.contains("UPDATE_ALEXANDRIA") && store.alexandriaWriteContext.contains("none yet"), "teammates are told how to write before the library has pages")
+        // focused-update-1 (slim brief): the brief carries one line pointing at the alexandria_write
+        // tool; its full manual (with the marker forms) comes on request.
+        check(store.alexandriaWriteContext.contains("alexandria_write") && store.alexandriaWriteContext.contains("none yet") && AlexandriaWriteTool.manual.contains("UPDATE_ALEXANDRIA"), "teammates are told how to write before the library has pages")
 
         // 1. Create a page.
         let northBody = "# Silkwire North Star\n\nA harness with a heart."
@@ -36,7 +44,7 @@ import Foundation
         let v2 = northBody + "\n\nAssemble your team."
         reply("Eve", "eve", "<<UPDATE_ALEXANDRIA " + json(["pageID": north!.id.uuidString, "baseRevision": 1, "body": v2]) + ">>")
         let afterEve = store.libraryPages.first { $0.id == north!.id }!
-        check(afterEve.body == v2 && afterEve.revision == 2 && afterEve.updatedBy == "Eve" && afterEve.createdBy == "Claude", "a second teammate replaces it with the exact revision")
+        check(afterEve.body == v2 && afterEve.revision == 2 && afterEve.updatedBy == names["eve"] && afterEve.createdBy == "Claude", "a second teammate replaces it with the exact revision")
         check(afterEve.history.count == 1 && afterEve.history.first?.body == northBody, "the earlier version stays in history")
 
         // 4. Stale replace is refused and nothing is lost.
@@ -49,8 +57,11 @@ import Foundation
         reply("Codex", "codex", "<<UPDATE_ALEXANDRIA " + json(["pageID": north!.id.uuidString, "body": "no revision"]) + ">>")
         check(store.libraryPages.first { $0.id == north!.id }!.revision == 2, "replacing requires a baseRevision")
 
-        // 6. Append adds without a revision and never replaces.
-        reply("Codex", "codex", "<<UPDATE_ALEXANDRIA " + json(["pageID": north!.id.uuidString, "mode": "append", "body": "Codex: test every claim."]) + ">>")
+        // 6. Append adds to the end and never replaces. focused-update-1: like every teammate edit,
+        // it names the revision it read; without one, nothing is saved.
+        reply("Codex", "codex", "<<UPDATE_ALEXANDRIA " + json(["pageID": north!.id.uuidString, "mode": "append", "body": "Codex: no revision."]) + ">>")
+        check(store.libraryPages.first { $0.id == north!.id }!.revision == 2, "an append that names no revision saves nothing")
+        reply("Codex", "codex", "<<UPDATE_ALEXANDRIA " + json(["pageID": north!.id.uuidString, "mode": "append", "baseRevision": 2, "body": "Codex: test every claim."]) + ">>")
         let appended = store.libraryPages.first { $0.id == north!.id }!
         check(appended.body == v2 + "\n\nCodex: test every claim." && appended.revision == 3 && appended.updatedBy == "Codex", "append adds to the end of the current page")
 
@@ -90,20 +101,12 @@ import Foundation
         check(store.libraryPages.contains { $0.title == "Decisions" } && both.detail?.contains("Saved Alexandria · Decisions") == true && (store.activeProject?.memory ?? []).contains { $0.text == "Alexandria is writable by teammates." } && !both.text.contains("REMEMBER"), "a reply can save a page and a team note together")
         check(store.alexandriaWriteContext.contains("Alexandria is our memory."), "the Decisions page is pinned in full for every teammate")
 
-        // 12b. Daily memories: the newest daily page on each shelf travels to everyone.
-        check(store.alexandriaWriteContext.contains("Daily · YYYY-MM-DD"), "teammates are told the daily memory convention")
-        reply("Claude", "claude", "<<UPDATE_ALEXANDRIA " + json(["section": "claude", "title": "Daily · 2026-10-30", "body": "old-day-marker"]) + ">>")
-        reply("Claude", "claude", "<<UPDATE_ALEXANDRIA " + json(["section": "claude", "title": "Daily · 2026-10-31", "body": "Claude built Alexandria writes."]) + ">>")
-        reply("Eve", "eve", "<<UPDATE_ALEXANDRIA " + json(["section": "eve", "title": "Daily · 2026-10-31", "body": "Eve reviewed the handoff."]) + ">>")
-        reply("Codex", "codex", "<<UPDATE_ALEXANDRIA " + json(["section": "shared", "title": "Daily · 2026-10-31", "body": "shared-daily-marker"]) + ">>")
-        let dailyContext = store.alexandriaWriteContext
-        check(dailyContext.contains("LATEST DAILY MEMORIES") && dailyContext.contains("Claude built Alexandria writes.") && dailyContext.contains("Eve reviewed the handoff."), "each teammate's latest daily memory is read at the start of every request")
-        check(!dailyContext.contains("old-day-marker"), "only the newest day per shelf is sent in full")
-        check(!dailyContext.contains("shared-daily-marker"), "daily memories come from teammates' own shelves")
-        let claudeToday = store.libraryPages.first { $0.section == "claude" && $0.title == "Daily · 2026-10-31" }!
-        reply("Claude", "claude", "<<UPDATE_ALEXANDRIA " + json(["pageID": claudeToday.id.uuidString, "mode": "append", "body": String(repeating: "x", count: AlexandriaAgentWrite.dailyLimit + 10)]) + ">>")
-        let clippedContext = store.alexandriaWriteContext
-        check(clippedContext.contains("[TRUNCATED: append to this page; do not replace it from this excerpt]") && clippedContext.contains("Claude built Alexandria writes."), "a long daily memory is clipped with a clear marker")
+        // 12b. Daily diary pages are gone: nothing asks for them, and old ones are ordinary pages.
+        check(!store.alexandriaWriteContext.contains("YYYY-MM-DD") && !AlexandriaAgentWrite.howTo.lowercased().contains("daily"), "teammates are no longer asked to keep daily pages")
+        reply("Claude", "claude", "<<UPDATE_ALEXANDRIA " + json(["section": "claude", "title": "Daily · 2026-10-31", "body": "zephyr-old-diary-marker"]) + ">>")
+        check(!store.alexandriaWriteContext.contains("zephyr-old-diary-marker"), "an old daily page is not sent in full on every request")
+        check(store.alexandriaWriteContext.contains("Daily · 2026-10-31"), "an old daily page stays in the page index")
+        check(store.alexandriaRecall(query: "Daily 2026-10-31").contains("zephyr-old-diary-marker"), "an old daily page can still be reached by topic")
 
         // 12c. Retrieval in a fresh conversation: any team page is reachable by topic.
         reply("Eve", "eve", "<<UPDATE_ALEXANDRIA " + json(["section": "shared", "title": "Ari design notes", "body": "In Midnight, Ari is chrome with lavender highlights."]) + ">>")

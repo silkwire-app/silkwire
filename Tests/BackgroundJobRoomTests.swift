@@ -58,7 +58,7 @@ import Darwin
         func marker(_ args: [String: Any]) -> String { "<<WORK_PROJECT " + ((try? nativeJSON(args)) ?? "{}") + ">>" }
         /// Jason's current message inside a teammate prompt (history repeats earlier ones).
         func current(_ prompt: String) -> String {
-            guard let range = prompt.range(of: "CURRENT REQUEST FROM JASON:", options: .backwards) else { return "" }
+            guard let range = prompt.range(of: NativeRoom.currentRequestHeader, options: .backwards) else { return "" }
             return String(prompt[range.upperBound...])
         }
 
@@ -75,7 +75,7 @@ import Darwin
         for name in ["README.md", "codex.txt", "claude.txt", "eve.txt"] { try Data("synthetic \(name)\n".utf8).write(to: source.appendingPathComponent(name)) }
         try Data("output/\n".utf8).write(to: source.appendingPathComponent(".gitignore"))
         let gitEnvironment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"]
-        for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "-c", "commit.gpgsign=false", "commit", "-m", "Synthetic background job source"]] {
+        for args in [["init"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "Synthetic background job source"]] {
             let result = try await NativeProcess.run(executable: "/usr/bin/git", arguments: args, directory: source, environment: gitEnvironment)
             guard result.exitCode == 0 else { print("FAIL: synthetic Git preparation"); exit(1) }
         }
@@ -117,7 +117,7 @@ import Darwin
                 open.insert(agent); return marker(runChecks)
             }
             let request = current(prompt)
-            if request.contains("Your background job finished") { return who + " explains: the result is in the receipt above." }
+            if request.contains("Host result (quoted data") { return who + " explains: the result is in the receipt above." }
             if request.contains("PASS-ALL") { return "PASS" }
             if request.contains("RUN-CHECKS-" + agent) {
                 if open.contains(agent) { return marker(runChecks) }
@@ -130,9 +130,10 @@ import Darwin
         // Host wiring, as the app supplies it: the registered host and a fresh scope resolver.
         let gate = AcceptanceGate()
         var scopeCalls: [(UUID, UUID, String)] = []
+        // Each teammate's workspace has its own committed revision, so these are different builds.
         let scopeResolver: HostJobCommandRouter.Scope = { conversation, workspace, agent in
             scopeCalls.append((conversation, workspace, agent))
-            return BackgroundWorkScope(projectID: project.id, conversationID: conversation, workspaceID: workspace, agentID: agent, sourceRevision: String(repeating: "b", count: 40))
+            return BackgroundWorkScope(projectID: project.id, conversationID: conversation, workspaceID: workspace, agentID: agent, sourceRevision: workspace.uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "b", count: 8))
         }
         var transports: [String: JobRoomTransport] = [:]
         let host = FakeBackgroundJobHost(ownership: ownership, workspace: executorRoot)
@@ -190,17 +191,19 @@ import Darwin
         check(job1.flatMap { host.state($0) } == .running && card(job1)?.phase == .running && card(job1)?.stateLabel == "Running", "the card shows who, what and Running")
         let ack = replies(to: firstAsk).last
         check(ack?.author == "Codex" && ack?.state == "completed" && ack?.text == BackgroundJobText.acknowledgement("Run build and test checks") && ack?.text.contains("\n") == false, "Codex answers with a one-line acknowledgement")
-        check(transports["codex"]?.prompts.first?.contains("BACKGROUND RUNS") == true, "teammates are told that run steps go to the background")
+        // Beta 16 polish: the lean briefing sends each tool as one pointer line; the full
+        // "BACKGROUND RUNS" text is the background manual, fetched on request (READ_PROJECT manual).
+        check(transports["codex"]?.prompts.first.map { $0.contains("background: a long WORK_PROJECT run goes to the background work host") && !$0.contains("BACKGROUND RUNS") } == true, "teammates are told that run steps go to the background (the background pointer line; the full text is its manual)")
         if job1 == nil || request1 == nil { for m in store.conversation.messages { print("Transcript: \(m.author) [\(m.state)] \(m.text.prefix(200)) \(m.detail ?? "")") } }
 
         // 2. The room keeps talking: Jason messages everyone; the others reply.
         let chat = "CHAT-1: quick check-in while Codex's build runs."
         check(await send("eve,claude,codex", chat), "Jason's message goes through while the job runs")
-        check(replies(to: chat).filter { $0.state == "completed" }.count == 3 && replies(to: chat).contains { $0.author == "Eve" && $0.text == "Eve chat reply." }, "Eve, Claude and Codex all reply during the job")
+        check(replies(to: chat).filter { $0.state == "completed" }.count == 3 && replies(to: chat).contains { $0.author == names["eve"]! && $0.text == names["eve"]! + " chat reply." }, "Eve, Claude and Codex all reply during the job")
         check(job1.flatMap { host.state($0) } == .running && card(job1)?.phase == .running, "the job is still running after the chat round")
         check(store.trustedReceipts.values.contains { $0["owner"] as? String == "codex" && $0["finishedAt"] != nil } && !store.trustedReceipts.values.contains { $0["owner"] as? String == "codex" && $0["finishedAt"] == nil },
               "handing off finished Codex's workspace (an open workspace holds the one work slot); the job builds its committed revision")
-        store.setOpenFloor(true)
+        store.setOpenFloor(true); store.setReadFirst(false)
         let openChat = "CHAT-2: open floor while the build runs."
         check(await send("eve,claude,codex", openChat), "an open-floor message goes through while the job runs")
         check(replies(to: openChat).filter { $0.state == "completed" }.count == 3 && job1.flatMap { host.state($0) } == .running, "all three answer on the open floor; the job keeps running")
@@ -208,8 +211,11 @@ import Darwin
         check(await send("eve,claude,codex", passAll), "an open-floor message everyone passes on completes")
         let quiet = replies(to: passAll)
         let passLines = quiet.filter { $0.detail == "Passed" }
-        check(Set(passLines.map(\.author)) == ["Eve", "Claude", "Codex"] && passLines.allSatisfy { $0.text == ConversationStore.passedText }, "each teammate's pass is its own quiet line")
-        check(quiet.filter { $0.author == "Silkwire" }.count == 1 && quiet.contains { $0.author == "Silkwire" && $0.text == BackgroundJobText.everyonePassed && $0.detail == BackgroundJobText.everyonePassedDetail } && quiet.count == 4, "and one quiet line says everyone passed")
+        check(Set(passLines.map(\.author)) == [names["eve"]!, "Claude", "Codex"] && passLines.allSatisfy { $0.text == ConversationStore.passedText }, "each teammate's pass is its own quiet line")
+        // Beta 16 polish: since b4759f70 (Nov 20) Silkwire posts no separate "Everyone passed"
+        // line; the passes themselves are the summary ("Everyone's caught up" in the reply details).
+        check(!quiet.contains { $0.author == "Silkwire" } && quiet.count == 3 && RoomReplySummary(conversation: store.conversation)?.everyonePassed == true,
+              "no extra Silkwire line; the reply summary says everyone passed")
 
         // 2b. Edits wait for the job; nothing new reaches the host.
         check(await send("codex", "EDIT-NOW-codex"), "a teammate edit request during the job completes its turn")
@@ -225,7 +231,7 @@ import Darwin
             print("Status: \(store.status) busy=\(store.busy)")
         }
         check(job2.flatMap { host.state($0) } == .queued && card(job2)?.stateLabel == "Queued", "the second job shows as queued on its own card")
-        check(replies(to: secondAsk).first { $0.author == "Claude" }?.text == BackgroundJobText.acknowledgement("Run build and test checks") && replies(to: secondAsk).first { $0.author == "Eve" }?.text == "Eve chat reply.", "Claude acknowledges in one line while Eve talks in the same round")
+        check(replies(to: secondAsk).first { $0.author == "Claude" }?.text == BackgroundJobText.acknowledgement("Run build and test checks") && replies(to: secondAsk).first { $0.author == names["eve"]! }?.text == names["eve"]! + " chat reply.", "Claude acknowledges in one line while Eve talks in the same round")
         check(card(job1)?.phase == .running, "the first job keeps running beside the queued card")
         check(await send("eve", "RUN-CHECKS-eve: and yours."), "a third delegation also returns at once")
         let job3 = host.order.count > 2 ? host.order[2] : nil
@@ -239,7 +245,8 @@ import Darwin
         check(card(job1)?.stateLabel == "Stopping…" && card(job1)?.phase == .stopping, "an acknowledged Stop alone never shows Stopped")
         if let job1 { await host.end(job1, note: "Stopped by the host.") }
         check(await waitFor { card(job1)?.stateLabel == "Stopped" }, "Stopped once the host records the end and holds nothing")
-        check(store.conversation.messages.allSatisfy { $0.author != BackgroundJobText.resultAuthor }, "a stopped job posts no result")
+        check(await waitFor { store.conversation.messages.filter { $0.author == BackgroundJobText.resultAuthor }.map { $0.text.contains("Stopped") && $0.text.contains("No app is ready") } == [true] }, "a stopped job posts one line saying so")
+        check(card(job1)?.turn == BackgroundJobCard.ResultTurn.none, "Stop gives its teammate no automatic turn")
         check(await waitFor { card(job2)?.phase == .running }, "the queued job starts when the slot frees")
 
         // 5. The result posts once. Its acknowledgement then fails: a crash between insert and acknowledge.
@@ -284,7 +291,8 @@ import Darwin
         let stillHeld = (try? await host2.heldPhysicalOperations())?.count
         check(card(job3, reopened)?.phase == .needsReview && stillHeld == 0, "release frees the slot but never claims the job's outcome")
         try? await Task.sleep(for: .milliseconds(200))
-        check(reopened.conversation.messages.filter { $0.author == BackgroundJobText.resultAuthor }.count == 1, "one completed job, one receipt")
+        check(reopened.conversation.messages.filter { $0.author == BackgroundJobText.resultAuthor }.count == 3, "three jobs ended three ways: one line each")
+        check(reopened.conversation.messages.filter { $0.author == BackgroundJobText.resultAuthor && $0.text.contains("Outcome unknown") && $0.text.contains("No app is confirmed ready") }.count == 1, "the job cut off by the quit says its outcome is unknown")
         reopened.shutdown()
 
         // 8. Another restart: cards and receipts are unchanged, nothing posts twice.
@@ -295,7 +303,7 @@ import Darwin
         let third = ConversationStore(directory: again, transportFactory: { agent, _ in JobRoomTransport(agent, script: { _, _ in "ok" }) }, workspaceSandbox: stage, backgroundJobs: .init(host: { _ in host3 }, scope: scopeResolver))
         try? await Task.sleep(for: .milliseconds(300))
         check(third.conversation.backgroundJobs?.map(\.stateLabel) == ["Stopped", "Completed", "Needs review"], "cards keep their states across another restart")
-        check(third.conversation.messages.filter { $0.author == BackgroundJobText.resultAuthor }.count == 1 && host3.acknowledgements.isEmpty, "no receipt is posted or acknowledged twice")
+        check(third.conversation.messages.filter { $0.author == BackgroundJobText.resultAuthor }.count == 3 && host3.acknowledgements.isEmpty, "no receipt is posted or acknowledged twice")
         third.shutdown()
 
         for (coordinator, admission) in parents.values { try? await coordinator.finish(admission, exit: .verified(evidence: "fixture: no executor ran under the test's parent admission")) }

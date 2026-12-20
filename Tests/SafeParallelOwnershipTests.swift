@@ -211,8 +211,8 @@ private let files = FileManager.default
         var blocked: Error?
         do { _ = try await admit(sources[3]) } catch { blocked = error }
         check((blocked as? Ownership.Failure) == .exclusivePending, "while it waits, new work is refused (exclusivePending)")
-        let waitingMessage = (try? await coordinator.admissionState()).flatMap(HostExecutionCoordinator.privateAdmissionRefusal) ?? ""
-        check(waitingMessage.contains("exclusive host operation") && waitingMessage.contains("waiting"), "the refusal says why in plain words: " + waitingMessage)
+        let waitingMessage = (try? await coordinator.admissionState()).flatMap(coordinator.privateAdmissionRefusal) ?? ""
+        check(waitingMessage.contains("Owner unverified") && waitingMessage.contains("stays blocked"), "a queued operation with no matching install journal stays blocked: " + waitingMessage)
 
         answers[operations[0]] = .verified(evidence: "fixture: workspace 0's executor exited")
         let run0 = UUID()
@@ -246,7 +246,7 @@ private let files = FileManager.default
         do { _ = try await admit(sources[3]) } catch { whileExclusive = error }
         check((whileExclusive as? Ownership.Failure) == .exclusiveHeld, "while it runs, new work is refused (exclusiveHeld)")
         state = try await coordinator.admissionState()
-        check(HostExecutionCoordinator.privateAdmissionRefusal(state)?.contains("is running") == true, "and the room's begin check reports it")
+        check(coordinator.privateAdmissionRefusal(state)?.contains("Owner unverified") == true, "and the room reports that the generic holder has no verified identity")
         if let exclusiveAdmission {
             try await coordinator.finish(exclusiveAdmission, exit: .verified(evidence: "fixture: in-process exclusive operation returned"))
         }
@@ -275,7 +275,7 @@ private let files = FileManager.default
             guard result.exitCode == 0 else { throw nativeFailure(result.stderr) }; return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         _ = try await git(["init", "-q"]); _ = try await git(["add", "."])
-        _ = try await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "commit", "-qm", "Example"])
+        _ = try await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "Example"])
         let room = UUID()
         let teamRegistry = HostExecutionCoordinator(directory: fixture.appendingPathComponent("team-registry"))
         let storage = library.appendingPathComponent("Team Workspaces/staging/" + room.uuidString.lowercased())

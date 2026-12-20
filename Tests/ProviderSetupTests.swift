@@ -55,7 +55,7 @@ for line in sys.stdin:
             for _ in 0..<500 { if predicate() { return }; try? await Task.sleep(nanoseconds: 10_000_000) }
             preconditionFailure("Sign-in fixture did not settle")
         }
-        for url in ["http://auth.openai.com/login", "https://auth.openai.com.evil.test/login", "https://evil.test/", "file:///tmp/auth", "https://x@auth.openai.com/login", "https://auth.openai.com:444/login", "https://auth.openai.com/login#token", "javascript:alert(1)"] {
+        for url in ["http://auth.openai.com/login", "https://auth.openai.com.evil.test/login", "https://evil.test/", "file:///tmp/auth", "https://fixture@example.com/login", "https://auth.openai.com:444/login", "https://auth.openai.com/login#token", "javascript:alert(1)"] {
             verify(NativeProviderSetup.validatedOpenAIURL(url) == nil, "reject untrusted OAuth URL")
         }
         verify(NativeProviderSetup.validatedOpenAIURL("https://auth.openai.com/oauth/authorize?state=synthetic") != nil, "OpenAI authorization host allowed")

@@ -1,7 +1,8 @@
 import Foundation
 
-// The sidebar fuel gauge shows, per connection, the usage window closest to running out
-// and when the readings were last checked.
+// Shared meter rules: the most constrained readable window, "Checked …" wording, staleness and the
+// connection checks' idle refresh. (The sidebar's own rows, by provider, are SidebarUsageTests since
+// sidebar-usage-1, which removed the weekly-row choice, pins and "every meter".)
 @main struct FuelGaugeTests {
     static func main() {
         func check(_ condition: @autoclosure () -> Bool, _ name: String) {
@@ -30,13 +31,12 @@ import Foundation
 
         check(FuelGauge.checkedLabel(now.addingTimeInterval(10 * 60), now: now) == "Check time unclear", "a check time well in the future is not shown as fresh")
 
-        let pins = FuelGauge.decodePins(FuelGauge.encodePins(["codex": "5 hours", "claude": "Weekly"]))
-        check(pins == ["codex": "5 hours", "claude": "Weekly"], "sidebar pins survive saving and loading")
-        check(FuelGauge.decodePins("garbage\n=x\ncodex=") == [:], "damaged pin text is ignored")
-        check(FuelGauge.sidebarWindows([fiveHour, weekly], mode: .auto, pinned: nil, now: now).map(\.label) == ["Weekly"], "auto shows the lowest remaining")
-        check(FuelGauge.sidebarWindows([fiveHour, weekly], mode: .auto, pinned: "5 hours", now: now).map(\.label) == ["5 hours"], "a pinned meter replaces the automatic choice")
-        check(FuelGauge.sidebarWindows([fiveHour, weekly], mode: .auto, pinned: "Monthly", now: now).map(\.label) == ["Weekly"], "a pin that no longer exists falls back to auto")
-        check(FuelGauge.sidebarWindows([fiveHour, weekly, expired], mode: .all, pinned: nil, now: now).map(\.label) == ["Weekly", "5 hours"], "every-meter mode lists valid meters, lowest first")
+        let highWeek = UsageWindow(label: "Weekly", remainingPercent: 70, resetsAt: later + 86_400)
+        let staleWeek = UsageWindow(label: "Weekly", remainingPercent: 40, resetsAt: now.addingTimeInterval(-120).timeIntervalSince1970)
+        let staleGauge = AllowancePresentation(window: staleWeek, checkedAt: now, now: now)
+        check(staleGauge.stale && staleGauge.percent == 40 && staleGauge.label.contains("stale") && staleGauge.level == .neutral, "a meter past its reset is stale, not current")
+        let freshGauge = AllowancePresentation(window: highWeek, checkedAt: now, now: now)
+        check(!freshGauge.stale && freshGauge.percent == 70, "a weekly meter before its reset stays current")
 
         check(!FuelGauge.shouldAutoRefresh(checkedAt: now.addingTimeInterval(-29 * 60), loading: false, busy: false, now: now), "no automatic check before 30 minutes")
         check(FuelGauge.shouldAutoRefresh(checkedAt: now.addingTimeInterval(-31 * 60), loading: false, busy: false, now: now), "automatic check after 30 idle minutes")
@@ -46,6 +46,6 @@ import Foundation
 
         let gauge = AllowancePresentation(window: FuelGauge.mostConstrained([fiveHour, weekly], now: now), checkedAt: now, now: now)
         check(gauge.label == "40% left" && gauge.level == .amber, "the chosen window drives the colour: 40% is amber")
-        print("PASS: 24 fuel gauge checks")
+        print("PASS: 20 fuel gauge checks")
     }
 }

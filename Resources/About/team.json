@@ -1,0 +1,11 @@
+{
+  "people": [
+    {"name": "Jason Armstrong", "role": "Founder", "model": ""},
+    {"name": "Eve", "role": "", "model": ""},
+    {"name": "Claude", "role": "", "model": ""},
+    {"name": "Codex", "role": "", "model": ""},
+    {"name": "Grok", "role": "", "model": ""},
+    {"name": "Hedy", "role": "", "model": ""},
+    {"name": "Marie", "role": "", "model": ""}
+  ]
+}

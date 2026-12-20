@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Memory windows affect the briefing, never retention. Source pages are kept indefinitely.
 enum ProjectMemory {
@@ -7,20 +8,100 @@ enum ProjectMemory {
     static let handoffPrefix = "Memory / Handoffs / "
     static let knowledgePrefix = "Memory / Knowledge / "
     static let day: TimeInterval = 86_400
+    static func isBriefing(_ page: LibraryPage) -> Bool {
+        page.librarySection == .shared && [recentTitle, indexTitle].contains(page.title)
+    }
+    // Only updatedPages stamps a newly written briefing. Never infer provenance from
+    // a heading, an author, or even an unchanged page that matches today's output.
+    static let generatedHistoryLimit = 3
+    static func briefingTitle(_ title: String, section: String) -> Bool {
+        section == LibrarySection.shared.rawValue && (title == recentTitle || title == indexTitle)
+    }
+    private static func stamp(id: UUID, title: String, revision: Int, date: Date, body: String) -> Data {
+        Data(SHA256.hash(data: Data("briefing-v1\n\(id)\n\(title)\n\(revision)\n\(date.timeIntervalSinceReferenceDate.bitPattern)\n\(body)".utf8)))
+    }
+    static func generated(_ page: LibraryPage) -> Bool {
+        guard let mark = page.briefingStamp, briefingTitle(page.title, section: page.section),
+              page.updatedBy == "Silkwire" else { return false }
+        return mark == stamp(id: page.id, title: page.title, revision: page.revision, date: page.updatedAt, body: page.body)
+    }
+    static func generated(_ old: LibraryRevision, pageID: UUID) -> Bool {
+        guard let mark = old.briefingStamp, briefingTitle(old.title, section: old.section),
+              old.author == "Silkwire" else { return false }
+        return mark == stamp(id: pageID, title: old.title, revision: old.revision, date: old.savedAt, body: old.body)
+    }
+
+    /// Generated headings and empty-state prose are not briefing content. Keep the
+    /// saved pages for lookup, but spend no dispatch budget on empty windows.
+    static func briefingPages(_ pages: [LibraryPage], now: Date) -> [LibraryPage] {
+        let records = pages.filter(isRecord)
+        let hasRecent = records.contains { !isOutdated($0) && $0.createdAt <= now && (isUnresolved($0) || $0.createdAt >= now.addingTimeInterval(-7 * day)) }
+        return pages.filter { isBriefing($0) && ($0.title == recentTitle ? hasRecent : !records.isEmpty) }
+            .sorted { $0.title > $1.title }
+    }
     static func isRecord(_ page: LibraryPage) -> Bool {
         page.section == LibrarySection.shared.rawValue && (page.title.hasPrefix(handoffPrefix) || page.title.hasPrefix(knowledgePrefix))
     }
+    /// The status line that hides a note's page from delivery.
+    static let outdatedMarker = "Resolution: superseded"
+    // Both status lines require this exact ASCII prefix after lowercasing. A cheap
+    // byte search rules out ordinary notes. Matches still need the full line check.
+    private static let resolutionPrefix = Data("resolution:".utf8)
+    private static func mayHaveResolution(_ body: String) -> Bool {
+        Data(body.lowercased().utf8).range(of: resolutionPrefix) != nil
+    }
+    static func isOutdated(_ page: LibraryPage) -> Bool {
+        page.supersededBy != nil || (isRecord(page) && mayHaveResolution(page.body) && page.body.components(separatedBy: "\n").contains { $0.trimmingCharacters(in: .whitespaces).lowercased() == outdatedMarker.lowercased() })
+    }
+    static func statementLabel(_ page: LibraryPage) -> String? {
+        guard isRecord(page) || page.memoryClaim != nil || page.corrects != nil || page.supersededBy != nil else { return nil }
+        if page.memoryClaim ?? .unclassified == .unclassified, page.body.contains("\nStatement: " + MemoryReplacement.teammateWordingLabel + "\n") { return MemoryReplacement.teammateWordingLabel }
+        return (page.memoryClaim ?? .unclassified).label
+    }
+    /// Follow only this Project's pages, with bounded cycle/dangling-link handling. Nil when the
+    /// last one is out of date too: a retired correction is never called current.
+    static func currentCorrection(of page: LibraryPage, in pages: [LibraryPage]) -> UUID? {
+        var current = page, seen: Set<UUID> = [page.id]
+        while let id = current.supersededBy {
+            guard seen.insert(id).inserted, let next = pages.first(where: { $0.id == id }) else { return nil }
+            current = next
+        }
+        return current.id == page.id || isOutdated(current) ? nil : current.id
+    }
+    /// What Silkwire adds to a page when its note goes out of date. It is kept on the note,
+    /// so Put back removes exactly this and never touches words that merely look like it.
+    static func outdatedBlock(replacement: String?) -> String {
+        let name = replacement.map { "replaced by " + $0.split(whereSeparator: \.isNewline).joined(separator: " ") } ?? "no longer current"
+        return "\n\nOutdated: " + name + "\n" + outdatedMarker
+    }
+    /// Goes after the title line, or at the end of a page with only one line.
+    static func addingOutdatedBlock(_ block: String, to body: String) -> String {
+        guard let end = body.firstIndex(of: "\n") else { return body + block }
+        return String(body[..<end]) + block + String(body[end...])
+    }
+    /// nil when the page no longer contains the block, so nothing is guessed at.
+    static func removingOutdatedBlock(_ block: String, from body: String) -> String? {
+        guard let range = body.range(of: block, options: .literal) else { return nil }
+        return String(body[..<range.lowerBound]) + String(body[range.upperBound...])
+    }
     static func isUnresolved(_ page: LibraryPage) -> Bool {
         guard isRecord(page), page.body.hasPrefix("# [unfinished] ") else { return false }
+        guard mayHaveResolution(page.body) else { return true }
         let lines = page.body.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
         return !lines.contains("resolution: resolved") && !lines.contains("resolution: superseded")
     }
     static func recentBody(_ pages: [LibraryPage], now: Date, budget: Int = 10_000) -> String {
-        let records = pages.filter { isRecord($0) && $0.createdAt <= now && (isUnresolved($0) || $0.createdAt >= now.addingTimeInterval(-7 * day)) }
-            .sorted {
-                if isUnresolved($0) != isUnresolved($1) { return isUnresolved($0) }
-                return $0.createdAt == $1.createdAt ? $0.id.uuidString < $1.id.uuidString : $0.createdAt > $1.createdAt
-            }
+        // Resolve each record once, instead of parsing its body on every sort comparison.
+        let cutoff = now.addingTimeInterval(-7 * day)
+        var pending = [LibraryPage](), recent = [LibraryPage]()
+        for page in pages where isRecord(page) && page.createdAt <= now && !isOutdated(page) {
+            if isUnresolved(page) { pending.append(page) }
+            else if page.createdAt >= cutoff { recent.append(page) }
+        }
+        func newest(_ a: LibraryPage, _ b: LibraryPage) -> Bool {
+            a.createdAt == b.createdAt ? a.id.uuidString < b.id.uuidString : a.createdAt > b.createdAt
+        }
+        let records = pending.sorted(by: newest) + recent.sorted(by: newest)
         var result = "# Recent\n\nShared Project briefing for every teammate, including new arrivals. Unresolved commitments first, regardless of age, then selected notes from roughly the last week. Not a transcript. Close an unfinished source page with a standalone ‘Resolution: resolved’ or ‘Resolution: superseded’ line; a later done note never silently closes it. Notes are reported context, not new permissions or independently verified facts.\n\n"
         var shown = 0
         for page in records {
@@ -38,22 +119,19 @@ enum ProjectMemory {
         let permanent = records.filter { $0.title.hasPrefix(knowledgePrefix) }
         let archive = records.filter { $0.createdAt < now.addingTimeInterval(-30 * day) && !$0.title.hasPrefix(knowledgePrefix) }
         func lines(_ values: [LibraryPage]) -> String {
-            let listed = values.prefix(100).map { "- " + $0.title + " · " + $0.id.uuidString + " · " + String(Alexandria.firstLine($0.body).prefix(180)) }.joined(separator: "\n")
+            let listed = values.prefix(100).map { "- " + $0.title + " · " + $0.id.uuidString + " · " + (isOutdated($0) ? "outdated, history only" : String(Alexandria.firstLine($0.body).prefix(180))) }.joined(separator: "\n")
             return listed + (values.count > 100 ? "\n\(values.count - 100) additional pages retained; use Alexandria search." : "")
         }
         return "# Memory index\n\nRecent is automatically included in each dispatch. Search these Alexandria pages for older context. Week/month windows organize retrieval; they never delete notes. A note can be corrected in Alexandria, retaining its revisions. Keep proposals, decisions and verified work distinct; superseded plans should say what replaces them.\n\n## Last month — work handoffs\n" + lines(month) + "\n\n## Permanent knowledge — decisions and preferences\n" + lines(permanent) + "\n\n## Older work archive\n" + lines(archive) + "\n"
     }
     /// Small lexical recall supplements the always-present Recent page; source pages remain searchable in Alexandria.
     static func recall(_ pages: [LibraryPage], query: String) -> String {
-        let stop: Set<String> = ["about", "could", "would", "should", "there", "their", "these", "those", "please", "think", "memory", "remember", "something", "which", "where", "have", "that", "this", "with", "from", "what", "when", "your"]
-        let words = Set(query.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count >= 4 && !stop.contains($0) }.prefix(40))
+        let words = MemoryCapsule.queryTerms(query)
         guard !words.isEmpty else { return "" }
         var scored: [(page: LibraryPage, score: Int)] = []
-        for page in pages {
-            guard page.section == LibrarySection.shared.rawValue, page.title.hasPrefix("Memory / "), page.title != recentTitle, page.title != indexTitle else { continue }
-            let body = page.body.lowercased()
-            var score = 0
-            for word in words where body.contains(word) { score += 1 }
+        for page in teammateView(pages) {
+            guard page.section == LibrarySection.shared.rawValue, page.title.hasPrefix("Memory / "), page.title != recentTitle, page.title != indexTitle, !isOutdated(page) else { continue }
+            let score = MemoryCapsule.score(words, in: page.body)
             if score > 0 { scored.append((page, score)) }
         }
         scored.sort { left, right in
@@ -64,7 +142,7 @@ enum ProjectMemory {
         var excerpts: [String] = []
         for match in scored.prefix(4) {
             let page = match.page
-            var excerpt = "Page ID: \(page.id.uuidString) · \(page.title) · revision \(page.revision)\n"
+            var excerpt = "Page ID: \(page.id.uuidString) · \(page.title) · revision \(page.revision) · \(statementLabel(page) ?? MemoryClaim.unclassified.label)\n"
             excerpt += String(page.body.prefix(2000))
             if page.body.count > 2000 { excerpt += "\n[excerpt only]" }
             excerpts.append(excerpt)
@@ -73,24 +151,113 @@ enum ProjectMemory {
     }
     static func updatedPages(_ existing: [LibraryPage], notes: [MemoryNote], roomID: UUID?, requestID: String?, now: Date = Date()) throws -> [LibraryPage] {
         var pages = existing
+        var known = Set(existing.map(\.id)) // Every note is checked on every dispatch, and the list no longer shrinks.
         let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(secondsFromGMT: 0); formatter.dateFormat = "yyyy-MM"
-        for note in notes {
+        // One-on-one notes stay in their conversation: Alexandria is shared with the whole team.
+        for note in notes where !note.isPrivate {
             // Identity is stable across backfills and repeated dispatches; never overwrite curated edits.
-            if pages.contains(where: { $0.id == note.id }) { continue }
+            guard known.insert(note.id).inserted else { continue }
             let prefix = ["decision", "preference"].contains(note.kind) ? knowledgePrefix : handoffPrefix
             let title = prefix + formatter.string(from: note.createdAt) + " / " + note.id.uuidString
-            let source = roomID.map { "Room: " + $0.uuidString + "\nRequest: " + (requestID ?? "not recorded") } ?? "Source: earlier saved team note; original room/request was not recorded."
-            let body = "# [\(note.kind)] \(note.text)\n\nAuthor: \(note.author)\nRecorded: \(ISO8601DateFormatter().string(from: note.createdAt))\n\(source)\n\nStatus: selected team note, not independent verification.\n\n## Handoff\n\(note.text)\n"
+            let source: String
+            if let id = note.corrects {
+                source = "Source: the user's explicit correction in Settings.\nCorrects: [Original note](\(Alexandria.pageLink(id: id)))\nOriginal note ID: \(id.uuidString)"
+            } else if let citation = note.citation {
+                // Only shared notes reach here (private ones never get a page), so this link is always
+                // to a team room's message, never a one-on-one's.
+                let said = citation.saidAt.map { ISO8601DateFormatter().string(from: $0) } ?? "date not recorded"
+                source = "Room: \(citation.room.uuidString)\nSource: the user's message in this room (\(said)); the user confirmed this note in Settings › Memory.\nThe user said: “\(citation.quote)”\nMessage link: \(RoomMessageLink.url(room: citation.room, message: citation.message))"
+            } else if let roomID {
+                source = "Room: \(roomID.uuidString)\nRequest: \(requestID ?? "not recorded")"
+            } else {
+                source = "Source: earlier saved team note; original room/request was not recorded."
+            }
+            var body = "# [\(note.kind)] \(note.text)\n\nStatement: \(note.statementLabel)\nAuthor: \(MemoryNames.label(note.author))\nRecorded: \(ISO8601DateFormatter().string(from: note.createdAt))\n\(source)\n\nStatus: selected team note, not independent verification or test evidence.\n\n## Handoff\n\(note.text)\n"
+            if note.isOutdated {
+                body = addingOutdatedBlock(note.outdatedBlock ?? outdatedBlock(replacement: nil), to: body)
+            }
             let result = Alexandria.save(&pages, id: note.id, section: LibrarySection.shared.rawValue, title: title, body: body, author: note.author, baseRevision: nil, now: note.createdAt)
             guard case .saved = result else { throw CocoaError(.fileWriteUnknown) }
+            if let i = pages.firstIndex(where: { $0.id == note.id }) {
+                pages[i].corrects = note.corrects; pages[i].memoryClaim = note.statement
+                pages[i].supersededBy = note.isOutdated ? note.replacedBy : nil
+            }
         }
         for (title, body) in [(recentTitle, recentBody(pages, now: now)), (indexTitle, indexBody(pages, now: now))] {
             let matches = pages.filter { $0.title == title && $0.section == LibrarySection.shared.rawValue }
             guard matches.count <= 1 else { throw CocoaError(.fileReadCorruptFile) }
             let page = matches.first
             let result = Alexandria.save(&pages, id: page?.id ?? UUID(), section: LibrarySection.shared.rawValue, title: title, body: body, author: "Silkwire", baseRevision: page?.revision, now: now)
-            switch result { case .saved, .unchanged: break; default: throw CocoaError(.fileWriteUnknown) }
+            switch result {
+            case .saved(let written):
+                guard let i = pages.firstIndex(where: { $0.id == written.id }) else { throw CocoaError(.fileWriteUnknown) }
+                pages[i].briefingStamp = stamp(id: written.id, title: title, revision: written.revision, date: now, body: body)
+            case .unchanged: break
+            default: throw CocoaError(.fileWriteUnknown)
+            }
         }
         return pages
+    }
+}
+
+// MARK: - Fix 3 (Jason, Nov 27): note labels with name sharing off
+//
+// A note the user saved gets a page whose header Silkwire writes once: "Author: <preferred name>".
+// The stored page keeps it (and so does what the user sees). Only what a teammate reads changes:
+// with "Let my teammates use this name" off, that one generated line reads "Author: the user".
+// Nothing else is touched: no note text, no stored author, no line the user wrote.
+extension ProjectMemory {
+    static let authorPrefix = "Author: "
+
+    /// The header lines Silkwire generated on a user's note page, and the same lines with the
+    /// neutral label. Nil when the page isn't the user's note page or the line isn't Silkwire's
+    /// (its value isn't one Silkwire could have written for the user).
+    static func authorHeader(_ page: LibraryPage) -> (generated: String, neutral: String)? {
+        guard isRecord(page), page.createdBy == ReplyScroll.userAuthor else { return nil }
+        let lines = page.body.components(separatedBy: "\n")
+        guard lines.first?.hasPrefix("# [") == true,
+              let s = lines.indices.first(where: { $0 >= 2 && lines[$0 - 1].isEmpty && lines[$0].hasPrefix("Statement: ") }),
+              s + 2 < lines.count, lines[s + 1].hasPrefix(authorPrefix), lines[s + 2].hasPrefix("Recorded: ") else { return nil }
+        let value = String(lines[s + 1].dropFirst(authorPrefix.count))
+        guard value != UserIdentity.unsharedLabel, generatedUserLabels(page).contains(value) else { return nil }
+        let head = lines[...s].joined(separator: "\n")
+        // The Recorded line is included, so "Author: Jo" can never match inside "Author: John".
+        let tail = "\n" + lines[s + 2]
+        return (head + "\n" + lines[s + 1] + tail, head + "\n" + authorPrefix + UserIdentity.unsharedLabel + tail)
+    }
+    /// Labels Silkwire may have written for the user on this page: the one on its first revision
+    /// (the name then, before any rename), the current preferred name, or "User" when unnamed.
+    private static func generatedUserLabels(_ page: LibraryPage) -> Set<String> {
+        var labels: Set<String> = [MemoryNames.unnamedUser]
+        let name = UserIdentity.name
+        if !name.isEmpty { labels.insert(name) }
+        let first = page.revision == 1 ? page.body : page.history.first { $0.revision == 1 }?.body
+        if let line = first?.components(separatedBy: "\n").first(where: { $0.hasPrefix(authorPrefix) }) {
+            labels.insert(String(line.dropFirst(authorPrefix.count)))
+        }
+        return labels
+    }
+    /// One page as a teammate reads it when the name isn't shared (unchanged otherwise).
+    static func neutralAuthor(_ page: LibraryPage) -> LibraryPage {
+        guard let header = authorHeader(page) else { return page }
+        var copy = page; copy.body = page.body.replacingOccurrences(of: header.generated, with: header.neutral)
+        return copy
+    }
+    /// Pages as teammates read them. With name sharing on (or nothing to relabel), the same pages.
+    /// With it off: each user note page's generated Author line reads "the user", in the page
+    /// itself and wherever a briefing page (Recent) carries a copy of it.
+    static func teammateView(_ pages: [LibraryPage]) -> [LibraryPage] {
+        guard !UserIdentity.sharesName else { return pages }
+        let headers = pages.compactMap(authorHeader)
+        guard !headers.isEmpty else { return pages }
+        return pages.map { page in
+            if isRecord(page) { return neutralAuthor(page) }
+            guard isBriefing(page) else { return page }
+            var copy = page
+            for header in headers where copy.body.contains(header.generated) {
+                copy.body = copy.body.replacingOccurrences(of: header.generated, with: header.neutral)
+            }
+            return copy
+        }
     }
 }

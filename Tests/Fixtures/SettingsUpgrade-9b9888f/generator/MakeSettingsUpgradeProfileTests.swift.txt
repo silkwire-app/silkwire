@@ -1,0 +1,94 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+// Scratch generator, run ONLY against an unmodified 9b9888f export. It writes a synthetic
+// test profile whose rooms already hold Team panel preview picks, saved by 9b9888f's own
+// store and panel code, for the Settings redesign upgrade test. No provider is contacted:
+// nothing connects (reconnect: false) and the model catalogs are fixture values.
+@main struct MakeSettingsUpgradeProfileTests {
+    @MainActor static func main() async throws {
+        setbuf(stdout, nil)
+        guard let out = ProcessInfo.processInfo.environment["SILKWIRE_UPGRADE_PROFILE_OUT"] else { throw nativeFailure("set SILKWIRE_UPGRADE_PROFILE_OUT") }
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.finishLaunching()
+        let claudeModels = [ConnectionModel(id: "fixture-opus", name: "Fixture Opus", efforts: ["low", "medium", "high", "xhigh", "max"]),
+                            ConnectionModel(id: "fixture-sonnet", name: "Fixture Sonnet", efforts: ["low", "medium", "high"])]
+        let codexModels = [ConnectionModel(id: "fixture-sol", name: "Fixture Sol", efforts: ["low", "medium", "high", "xhigh"]),
+                           ConnectionModel(id: "fixture-terra", name: "Fixture Terra", efforts: ["low", "medium"])]
+        func detail(_ agent: String, _ models: [ConnectionModel]) -> ConnectionDetail {
+            ConnectionDetail(agent: agent, installed: true, signedIn: true, account: "Fixture account", model: "Fixture", effort: "Fixture", speed: "Standard", permissions: "Fixture", usage: [], models: models)
+        }
+        for format in ["sqlite", "json"] {
+            let directory = URL(fileURLWithPath: out).appendingPathComponent(format)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var store: ConversationStore? = ConversationStore(directory: directory, sqlite: format == "sqlite")
+            guard let s = store, var project = s.activeProject, s.storageError == nil else { throw nativeFailure("could not open a fresh \(format) library: \(store?.storageError ?? "")") }
+            project.autoPlaceholder = nil
+            project.name = "Upgrade fixture"
+            project.participants = ["eve", "claude", "codex"]
+            guard s.updateProject(project, reconnect: false) else { throw nativeFailure("project") }
+            s.renameConversation("Alpha")
+            let alpha = s.conversation.id
+            guard s.newConversation(title: "Bravo", reconnect: false) else { throw nativeFailure("Bravo") }
+            let bravo = s.conversation.id
+            guard s.newConversation(title: "Charlie", reconnect: false) else { throw nativeFailure("Charlie") }
+            guard s.selectConversation(alpha, reconnect: false), s.conversation.id == alpha else { throw nativeFailure("back to Alpha") }
+            s.connectionDetails = [detail("claude", claudeModels), detail("codex", codexModels)]
+
+            // Alpha, Claude: picked through the store call the Team panel makes.
+            s.setTeamSetting(RoomTeammateSetting(model: "fixture-opus", effort: "high", speed: nil), for: "claude")
+            // Bravo (not the open room), Claude: speed only, through the pane path.
+            s.setTeamSetting(RoomTeammateSetting(model: nil, effort: nil, speed: "fast"), for: "claude", in: bravo)
+
+            // Alpha, Codex: picked with real key events in 9b9888f's own Team panel.
+            final class Box { var selected = "codex" }
+            let box = Box()
+            let window = NSWindow(contentRect: NSRect(x: -6000, y: -6000, width: 900, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let host = NSHostingView(rootView: TeamSettingsPanel(store: s, selected: Binding(get: { box.selected }, set: { box.selected = $0 })))
+            host.frame = NSRect(x: 0, y: 0, width: 900, height: 450)
+            window.contentView?.addSubview(host)
+            window.makeKeyAndOrderFront(nil)
+            func spin() { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+            func press(_ code: UInt16, _ text: String) {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
+                NSApp.postEvent(event, atStart: false)
+                while let next = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.1), inMode: .default, dequeue: true) { NSApp.sendEvent(next) }
+                spin()
+            }
+            spin(); spin()
+            // Stops for Codex: t:eve t:claude t:codex m: m:fixture-sol ... ; the ring starts on t:codex.
+            press(48, "\t"); press(48, "\t"); press(36, "\r")   // m:fixture-sol
+            for _ in 0..<4 { press(48, "\t") }                   // m:fixture-terra, e:, e:low, e:medium
+            press(36, "\r")                                       // e:medium
+            host.removeFromSuperview(); window.close(); spin()
+
+            let gotAlphaCodex = s.teamSetting("codex")
+            guard gotAlphaCodex == RoomTeammateSetting(model: "fixture-sol", effort: "medium", speed: nil) else { throw nativeFailure("key-driven Codex pick was \(gotAlphaCodex)") }
+            guard s.teamSetting("claude") == RoomTeammateSetting(model: "fixture-opus", effort: "high", speed: nil),
+                  s.teamSetting("claude", in: bravo) == RoomTeammateSetting(model: nil, effort: nil, speed: "fast") else { throw nativeFailure("store picks") }
+            // Connection details are live state, not saved; drop them so nothing about them persists.
+            s.connectionDetails = []
+            guard s.save() else { throw nativeFailure("save: \(s.storageError ?? "")") }
+            s.shutdown()
+            store = nil
+            print("WROTE \(format) profile at \(directory.path)")
+        }
+        let note = """
+        Synthetic Settings-upgrade test profile, written by revision 9b9888f35dc9c2514cd366483938bf6fb6a8de5e's
+        own ConversationStore and TeamSettingsPanel (scratch generator MakeSettingsUpgradeProfileTests, kept in
+        Tests/Fixtures/SettingsUpgrade-9b9888f/generator/). No provider was contacted.
+        Rooms: Alpha (active), Bravo, Charlie, in Project "Upgrade fixture" (eve, claude, codex).
+        Team panel preview picks saved by 9b9888f:
+          Alpha · claude = model fixture-opus, effort high      (store call the panel makes)
+          Alpha · codex  = model fixture-sol,  effort medium    (real key events in the 9b9888f panel)
+          Bravo · claude = speed fast                           (pane path, room not open)
+          Charlie        = none
+        No app defaults existed in 9b9888f.
+        """
+        try note.write(to: URL(fileURLWithPath: out).appendingPathComponent("README.txt"), atomically: true, encoding: .utf8)
+        print("MakeSettingsUpgradeProfileTests: done")
+    }
+}

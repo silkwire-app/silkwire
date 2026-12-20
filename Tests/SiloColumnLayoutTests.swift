@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 @main struct SiloColumnLayoutTests {
@@ -8,21 +9,30 @@ import Foundation
             count += 1; print("PASS: \(name)")
         }
         let margin = SiloLayout.outerMargin
-        check(SiloLayout.roomWidth(available: 2560, columns: 4, preferred: 520) == 520, "four medium rooms use 520 points rather than the former 600-point floor")
-        check(SiloLayout.roomWidth(available: 1000, columns: 4, preferred: 520) == 460, "narrow windows retain four readable rooms through horizontal overflow")
+        check(SiloLayout.roomWidth(available: 2560, columns: 4, preferred: 520) == 520, "four Narrow rooms use 520 points")
+        // Polish 3: a narrower window shows fewer rooms at once; it never narrows the rooms.
+        check(SiloLayout.roomWidth(available: 1000, columns: 4, preferred: 600) == 600, "a narrow window keeps four Medium rooms at 600 points and scrolls sideways")
         check(SiloLayout.roomWidth(available: .nan, columns: 4, preferred: 520) == 0, "invalid room geometry is refused")
         check(SiloLayout.roomWidth(available: 1000, columns: 0, preferred: 520) == 0, "an empty room list has no phantom column")
         check(SiloLayout.clampedRoomWidth(.infinity) == SiloLayout.defaultRoomWidth, "invalid preferred width uses the default")
-        check(SiloLayout.clampedRoomWidth(100) == 460 && SiloLayout.clampedRoomWidth(5000) == SiloLayout.maximumPreferredSiloWidth, "dragging remains within readable room limits")
-        for count in 1...4 {
-            for available in stride(from: CGFloat(500), through: 3500, by: 100) {
-                let width = SiloLayout.roomWidth(available: available, columns: count, preferred: 740)
-                check(width >= 460 && width <= 740, "room width never crushes text or exceeds the selected width")
-                if available >= 460 * CGFloat(count) + margin * CGFloat(count + 1) {
-                    check(width * CGFloat(count) + margin * CGFloat(count + 1) <= available + 0.001, "rooms fit without overflow whenever their minimum widths fit")
+        check(SiloLayout.clampedRoomWidth(100) == 520 && SiloLayout.clampedRoomWidth(5000) == SiloLayout.maximumPreferredSiloWidth, "dragging remains within readable room limits")
+        check(SiloLayout.clampedRoomWidth(460) == SiloLayout.narrowRoomWidth, "a room saved at the old Narrow (460) reads at today's Narrow")
+        for preferred in [SiloLayout.narrowRoomWidth, SiloLayout.mediumRoomWidth, SiloLayout.wideRoomWidth, 680] {
+            for count in 1...4 {
+                for available in stride(from: CGFloat(500), through: 3500, by: 100) {
+                    check(SiloLayout.roomWidth(available: available, columns: count, preferred: preferred) == preferred,
+                          "\(count) rooms in \(Int(available)) pt are each \(Int(preferred)) pt: the window and the number of rooms never change the chosen width")
                 }
             }
         }
+        // Narrow reads a normal paragraph comfortably: at least 60 characters a line of the
+        // replies' own font, inside the transcript's and card's padding.
+        let body = NSFont(name: SilkwireReadingType.regularName, size: 15) ?? .systemFont(ofSize: 15)
+        let prose = "When a member books a repair, the mechanic on shift should see the bike, the problem and the time without opening three screens."
+        let perCharacter = (prose as NSString).size(withAttributes: [.font: body]).width / CGFloat(prose.count)
+        let narrowText = SiloLayout.narrowRoomWidth - 24 * 2 - 16 * 2
+        check(narrowText / perCharacter >= 60, "Narrow leaves \(Int(narrowText)) pt of text, about \(Int(narrowText / perCharacter)) characters a line (60 or more)")
+        check(CGFloat(SiloLayout.minimumColumnWidth) >= SiloLayout.narrowRoomWidth + margin * 2, "the room area is never narrower than one whole Narrow room")
         // Wide windows: the silo stops at its maximum and the rest stays open on the right.
         check(SiloLayout.siloWidth(available: 1600) == SiloLayout.maximumSiloWidth, "a wide window caps the silo at its maximum width")
         check(1600 - SiloLayout.siloWidth(available: 1600) - margin * 2 > 600, "a wide window leaves open space to the right")

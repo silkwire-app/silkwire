@@ -64,7 +64,7 @@ import Foundation
             guard result.exitCode == 0 else { throw nativeFailure(result.stderr) }; return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         _ = try await git(["init", "-q"]); _ = try await git(["add", "feature.txt"])
-        _ = try await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid.local", "commit", "-qm", "Example"])
+        _ = try await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "Example"])
         let revision = try await git(["rev-parse", "HEAD"]), before = try await git(["show-ref"])
         let bundle = outside.appendingPathComponent("candidate.bundle")
         _ = try await git(["bundle", "create", bundle.path, "HEAD"])

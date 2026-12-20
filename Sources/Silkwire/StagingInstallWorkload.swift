@@ -104,12 +104,64 @@ struct StagingInstallWorkload: Sendable {
     /// Failure-test injection only; production always runs the kernel scan.
     var inspect: (@Sendable (Scope) -> Verdict)? = nil
     var deadlineSeconds: Double = 3
+    /// Failure-test injection only: counts every verification, and makes the next `remaining`
+    /// of them report that the scan ran out of time, exactly as a busy Mac does.
+    final class ForcedTimeouts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var left: Int
+        private var count = 0
+        init(_ remaining: Int) { left = remaining }
+        var calls: Int { lock.lock(); defer { lock.unlock() }; return count }
+        func set(remaining: Int) { lock.lock(); defer { lock.unlock() }; left = remaining }
+        fileprivate func take(_ seconds: Double) -> Verdict? {
+            lock.lock(); defer { lock.unlock() }
+            count += 1
+            guard left > 0 else { return nil }
+            left -= 1
+            return .unprovable("No 2 consecutive complete cuts of the process table within \(Int(seconds)) s (forced by a test: the scan ran out of time).")
+        }
+    }
+    var forcedTimeouts: ForcedTimeouts? = nil
+
+    /// Whether `verdict` is worth checking again at once (round 5: only "couldn't verify"): the
+    /// scan ran out of time, or couldn't complete a cut, as on a busy Mac. A scan that found a
+    /// process is a real answer, even an ambiguous one: the slot is held at once, with no quick
+    /// retries, and the background re-check frees it once that process has exited.
+    static func isTransient(_ verdict: Verdict) -> Bool {
+        if case .unprovable = verdict { return true }
+        return false
+    }
+
+    /// What a held update's check found, in the terms people see (round 5).
+    enum HoldKind: String, Equatable, Sendable {
+        /// Couldn't verify: the scan ran out of time on a busy Mac, couldn't complete a clean read
+        /// of the process table, or couldn't inspect the installer process.
+        case unverified
+        /// A process from the install is positively identified: the installer itself, a process it
+        /// started, or one carrying the install's tag.
+        case running
+        /// Only processes that may be the installer's survive (started after the install began by a
+        /// process that has since exited, with nothing else linking them to it). Kept held.
+        case mayBeRunning
+        /// The evidence itself is missing or doesn't match (no journal, no lineage, from before a
+        /// restart). Checking again can't change it.
+        case unresolved
+        /// Whether Silkwire's background re-check can free it on its own.
+        var rechecks: Bool { self != .unresolved }
+    }
+    static func holdKind(_ verdict: Verdict) -> HoldKind {
+        switch verdict {
+        case .ended, .unprovable: return .unverified
+        case .survivors(let list): return list.isEmpty || list.contains(where: \.signalSafe) ? .running : .mayBeRunning
+        }
+    }
 
     /// Proves the workload ended, finds what still runs, or says why it can't tell.
     /// Bounded: the scan runs on its own thread and a scan that doesn't return in time
     /// (for example a kernel read that blocks) leaves the verdict unprovable, never hangs
     /// the caller. A late scan thread finishes on its own and its result is dropped.
     func verify(_ scope: Scope) async -> Verdict {
+        if let forced = forcedTimeouts?.take(deadlineSeconds) { return forced }
         if let inspect { return inspect(scope) }
         let seconds = deadlineSeconds
         let box = VerdictBox()

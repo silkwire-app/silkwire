@@ -39,6 +39,13 @@ import Foundation
         ReadMarks.markAllRead(&room)
         try check(ReadMarks.unreadCount(room) == 0 && room[0].unread == nil && room[1].unread == false && room[2].unread == false, "Mark all read clears the count without inventing markers")
 
+        let viewport = 300.0
+        try check(RoomScroll.newestIsVisible(contentEnd: 254, viewport: viewport, drawsNewest: true, searching: false), "the landing strip fits when the newest reply is on screen")
+        try check(!RoomScroll.newestIsVisible(contentEnd: 320, viewport: viewport, drawsNewest: true, searching: false), "older reading positions retain unread replies")
+        try check(!RoomScroll.newestIsVisible(contentEnd: 254, viewport: viewport, drawsNewest: false, searching: false), "the bottom of a partial drawing does not clear unread")
+        try check(!RoomScroll.newestIsVisible(contentEnd: 254, viewport: viewport, drawsNewest: true, searching: true), "Find does not clear unread")
+        try check(!RoomScroll.newestIsVisible(contentEnd: nil, viewport: viewport, drawsNewest: true, searching: false), "a missing measurement does not clear unread")
+
         let saved = try JSONEncoder().encode([fresh, old])
         let restored = try JSONDecoder().decode([Message].self, from: saved)
         try check(restored[0].unread == true && restored[1].unread == nil, "markers survive saving and restarting")
