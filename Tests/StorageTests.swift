@@ -2,7 +2,7 @@ import Foundation
 
 @main struct StorageTests {
     @MainActor static func main() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("silkwire-storage-tests-\(UUID().uuidString)")
+        let root = SilkwireTemporary.directory.appendingPathComponent("silkwire-storage-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let normal = root.appendingPathComponent("normal")
         var id = UUID()

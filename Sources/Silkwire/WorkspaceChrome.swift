@@ -147,12 +147,14 @@ struct ResultPill: View {
 struct InitialCircle: View {
     let name: String
     var size: CGFloat = 26
+    /// The mark fills more of its circle (the replying pill).
+    var snug = false
     var body: some View {
-        if let agent = TeammateAuthors.agent(for: name) { TeammateLogoAvatar(agent: agent, name: name, size: size) }
+        if let agent = TeammateAuthors.agent(for: name) { TeammateLogoAvatar(agent: agent, name: name, size: size, snug: snug) }
         else { letter }
     }
     private var letter: some View {
-        Text(String(TeammateAuthors.label(name).prefix(1))).font(.system(size: size * 0.47, weight: .semibold))
+        Text(String(TeammateAuthors.label(name).prefix(1))).font(.system(size: size * (snug ? 0.58 : 0.47), weight: .semibold))
             .foregroundStyle(SilkwireTheme.identity(name))
             .frame(width: size, height: size)
             .background(SilkwireTheme.chipFill(name), in: Circle())
@@ -192,9 +194,10 @@ struct SilkwireSpider: Shape {
 struct WorkingSpider: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     var reduceMotion: Bool
+    var size: CGFloat = 18
     @State private var rotating = false
     var body: some View {
-        SilkwireSpider().fill(SilkwireTheme.accent).frame(width: 18, height: 18)
+        SilkwireSpider().fill(SilkwireTheme.accent).frame(width: size, height: size)
             .rotationEffect(.degrees(rotating && !systemReduceMotion && !reduceMotion ? 360 : 0))
             .onAppear { update() }
             .onChange(of: reduceMotion) { _, _ in update() }

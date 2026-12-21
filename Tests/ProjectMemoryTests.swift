@@ -52,7 +52,7 @@ import Foundation
         let bounded = crowded.first { $0.title == ProjectMemory.recentTitle }!.body
         check(bounded.count <= 10_000 && bounded.contains("omitted"), "Recent stays bounded and explicitly reports omitted notes")
         check(crowded.filter(ProjectMemory.isRecord).count == many.count, "briefing limits never trim stored knowledge")
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ProjectMemoryTests-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.appendingPathComponent("ProjectMemoryTests-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ConversationStore(directory: root, transportFactory: { _, _ in ProjectMemoryFixtureTransport() })
         // Since cd2d862 a fresh library starts with a bare placeholder (no live teammates). This

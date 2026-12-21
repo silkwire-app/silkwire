@@ -72,7 +72,7 @@ import AppKit
         check(full.count == 301 && full.contains { $0.text == "n0" } && full.contains { $0.text == "n1" } && full.contains { $0.text == "newest" }, "no note of any kind is dropped to make room")
 
         // End to end with a restart
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-memory-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("silkwire-memory-" + UUID().uuidString)
         let stage = WorkspaceEnvironment(staging: true, library: root.appendingPathComponent("Staging"))
         let library = root.appendingPathComponent("library")
         try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)

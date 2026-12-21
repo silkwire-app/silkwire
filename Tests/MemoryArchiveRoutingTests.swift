@@ -1,7 +1,7 @@
 import Foundation
 @main struct MemoryArchiveRoutingTests {
     @MainActor static func main() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("archive-review-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.appendingPathComponent("archive-review-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ConversationStore(directory: root)
         guard case .saved = store.saveLibraryPage(id: UUID(), section: "shared", title: "Memory / Knowledge / archive", body: "ARCHIVE-SENTINEL zephyr archived decision", baseRevision: nil, author: "Jason") else { throw nativeFailure("Fixture save failed") }

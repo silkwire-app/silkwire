@@ -52,7 +52,7 @@ import Foundation
             check(app[composerStart.upperBound..<composerEnd.lowerBound].contains("VStack(spacing: 5)"), "the chips area above the composer is tighter")
         }
         let pane = (try? String(contentsOfFile: "Sources/Silkwire/RoomPaneControls.swift", encoding: .utf8)) ?? ""
-        check(pane.contains("InitialCircle(name: $0, size: Self.avatar)") && !pane.contains("WorkingSpider(reduceMotion: reduceMotion).scaleEffect(0.78)"), "Ari is full size, beside the replying teammates' avatars")
+        check(pane.contains("InitialCircle(name: $0, size: Self.avatar, snug: true)") && !pane.contains("WorkingSpider(reduceMotion: reduceMotion).scaleEffect(0.78)"), "Ari is full size, beside the replying teammates' avatars")
 
         // Silkwire's turn deliveries never flash in (Jason's "Silkwire · Sending" screenshot, Nov 14)
         let round = "Conversation round from Silkwire (not a new message from Jason). Read the latest discussion and respond only with something new. If you have nothing to add to what you have seen, reply with exactly PASS."

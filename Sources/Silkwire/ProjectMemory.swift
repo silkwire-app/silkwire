@@ -46,9 +46,28 @@ enum ProjectMemory {
     static let outdatedMarker = "Resolution: superseded"
     // Both status lines require this exact ASCII prefix after lowercasing. A cheap
     // byte search rules out ordinary notes. Matches still need the full line check.
-    private static let resolutionPrefix = Data("resolution:".utf8)
+    private static let resolutionPrefix = Array("resolution:".utf8)
+    /// round-end-freeze-fix: `body.lowercased()` holds "resolution:" exactly when the body holds it in
+    /// ASCII letters of either case (no other character lowercases to these letters next to each
+    /// other), so the body's bytes are searched in place instead of lowercasing every page.
     private static func mayHaveResolution(_ body: String) -> Bool {
-        Data(body.lowercased().utf8).range(of: resolutionPrefix) != nil
+        var body = body
+        return body.withUTF8 { bytes in
+            let needle = resolutionPrefix, n = needle.count
+            guard bytes.count >= n else { return false }
+            var i = 0
+            while i <= bytes.count - n {
+                var j = 0
+                while j < n {
+                    let b = bytes[i + j]
+                    guard (b >= 0x41 && b <= 0x5A ? b | 0x20 : b) == needle[j] else { break }
+                    j += 1
+                }
+                if j == n { return true }
+                i += 1
+            }
+            return false
+        }
     }
     static func isOutdated(_ page: LibraryPage) -> Bool {
         page.supersededBy != nil || (isRecord(page) && mayHaveResolution(page.body) && page.body.components(separatedBy: "\n").contains { $0.trimmingCharacters(in: .whitespaces).lowercased() == outdatedMarker.lowercased() })
@@ -112,6 +131,19 @@ enum ProjectMemory {
         if records.isEmpty { result += "No curated notes in this window yet. This does not mean no work happened. Consult Memory / Index and the room history.\n" }
         if shown < records.count { result += "\n\(records.count - shown) additional recent notes are retained in Alexandria but omitted from this bounded briefing. Consult Memory / Index; do not infer their contents.\n" }
         return result
+    }
+    /// round-end-freeze-fix: whether recentBody or indexBody could read differently at `later` than at
+    /// `earlier`: some record's place in their time windows changed. Exactly the comparisons they
+    /// make, at both times.
+    static func windowsMoved(_ pages: [LibraryPage], from earlier: Date, to later: Date) -> Bool {
+        let earlyWeek = earlier.addingTimeInterval(-7 * day), lateWeek = later.addingTimeInterval(-7 * day)
+        let earlyMonth = earlier.addingTimeInterval(-30 * day), lateMonth = later.addingTimeInterval(-30 * day)
+        for page in pages where isRecord(page) {
+            let at = page.createdAt
+            if (at <= earlier) != (at <= later) || (at >= earlyWeek) != (at >= lateWeek)
+                || (at >= earlyMonth) != (at >= lateMonth) || (at < earlyMonth) != (at < lateMonth) { return true }
+        }
+        return false
     }
     static func indexBody(_ pages: [LibraryPage], now: Date) -> String {
         let records = pages.filter(isRecord).sorted { $0.createdAt > $1.createdAt }
@@ -213,23 +245,27 @@ extension ProjectMemory {
     /// neutral label. Nil when the page isn't the user's note page or the line isn't Silkwire's
     /// (its value isn't one Silkwire could have written for the user).
     static func authorHeader(_ page: LibraryPage) -> (generated: String, neutral: String)? {
+        authorHeaderParts(page, name: UserIdentity.name).map { ($0.generated, $0.neutral) }
+    }
+    /// authorHeader, with the user's name read once by the caller, and the header's Statement line
+    /// (a whole line inside `generated`, so a page can hold `generated` only if it has that line).
+    private static func authorHeaderParts(_ page: LibraryPage, name: String) -> (generated: String, neutral: String, statement: String, recorded: String)? {
         guard isRecord(page), page.createdBy == ReplyScroll.userAuthor else { return nil }
         let lines = page.body.components(separatedBy: "\n")
         guard lines.first?.hasPrefix("# [") == true,
               let s = lines.indices.first(where: { $0 >= 2 && lines[$0 - 1].isEmpty && lines[$0].hasPrefix("Statement: ") }),
               s + 2 < lines.count, lines[s + 1].hasPrefix(authorPrefix), lines[s + 2].hasPrefix("Recorded: ") else { return nil }
         let value = String(lines[s + 1].dropFirst(authorPrefix.count))
-        guard value != UserIdentity.unsharedLabel, generatedUserLabels(page).contains(value) else { return nil }
+        guard value != UserIdentity.unsharedLabel, generatedUserLabels(page, name: name).contains(value) else { return nil }
         let head = lines[...s].joined(separator: "\n")
         // The Recorded line is included, so "Author: Jo" can never match inside "Author: John".
         let tail = "\n" + lines[s + 2]
-        return (head + "\n" + lines[s + 1] + tail, head + "\n" + authorPrefix + UserIdentity.unsharedLabel + tail)
+        return (head + "\n" + lines[s + 1] + tail, head + "\n" + authorPrefix + UserIdentity.unsharedLabel + tail, lines[s], lines[s + 2])
     }
     /// Labels Silkwire may have written for the user on this page: the one on its first revision
     /// (the name then, before any rename), the current preferred name, or "User" when unnamed.
-    private static func generatedUserLabels(_ page: LibraryPage) -> Set<String> {
+    private static func generatedUserLabels(_ page: LibraryPage, name: String) -> Set<String> {
         var labels: Set<String> = [MemoryNames.unnamedUser]
-        let name = UserIdentity.name
         if !name.isEmpty { labels.insert(name) }
         let first = page.revision == 1 ? page.body : page.history.first { $0.revision == 1 }?.body
         if let line = first?.components(separatedBy: "\n").first(where: { $0.hasPrefix(authorPrefix) }) {
@@ -248,16 +284,52 @@ extension ProjectMemory {
     /// itself and wherever a briefing page (Recent) carries a copy of it.
     static func teammateView(_ pages: [LibraryPage]) -> [LibraryPage] {
         guard !UserIdentity.sharesName else { return pages }
-        let headers = pages.compactMap(authorHeader)
+        // round-end-freeze-fix: the same pages as before, without searching every briefing page for
+        // every user note's header (thousands of whole-page searches per briefing). The name is read
+        // once, each page's header is worked out once, and a briefing page is searched only for the
+        // headers it could hold: `generated` has its Statement line between two line breaks and ends
+        // with its Recorded line (which carries the note's time to the second) right after a line break,
+        // so a page holding `generated` has the Statement line as a whole line and a line starting with
+        // the Recorded line. The replacements below only ever change Author lines, so they never give a
+        // page either line.
+        let name = UserIdentity.name
+        // Each page's result is kept for its exact page and name (the same inputs give the same
+        // result), so a briefing reworks only pages that changed.
+        viewLock.lock(); defer { viewLock.unlock() }
+        if recordView.count > 100_000 { recordView = [:]; briefingView = [:] }
+        var found = [HeaderParts?](repeating: nil, count: pages.count), records = [LibraryPage?](repeating: nil, count: pages.count)
+        for (i, page) in pages.enumerated() where isRecord(page) {
+            if let kept = recordView[page.id], kept.name == name, kept.input == page { found[i] = kept.header; records[i] = kept.output; continue }
+            let header = authorHeaderParts(page, name: name)
+            var output = page
+            if let header { output.body = page.body.replacingOccurrences(of: header.generated, with: header.neutral) }
+            recordView[page.id] = (page, name, header, output)
+            found[i] = header; records[i] = output
+        }
+        let headers = found.compactMap { $0 }
         guard !headers.isEmpty else { return pages }
-        return pages.map { page in
-            if isRecord(page) { return neutralAuthor(page) }
+        let generated = headers.map(\.generated)
+        return pages.indices.map { i in
+            let page = pages[i]
+            if isRecord(page) { return records[i]! }
             guard isBriefing(page) else { return page }
+            if let kept = briefingView[page.id], kept.input == page, kept.headers == generated { return kept.output }
             var copy = page
-            for header in headers where copy.body.contains(header.generated) {
+            // Both ways of splitting lines, so a line ending in "\r" is found either way.
+            let lines = Set(page.body.components(separatedBy: "\n")).union(page.body.split(separator: "\n", omittingEmptySubsequences: false).map(String.init))
+            let lengths = Set(headers.map(\.recorded.count))
+            var starts = Set<String>()
+            for line in lines { for length in lengths where line.count >= length { starts.insert(String(line.prefix(length))) } }
+            for header in headers where lines.contains(header.statement) && starts.contains(header.recorded) && copy.body.contains(header.generated) {
                 copy.body = copy.body.replacingOccurrences(of: header.generated, with: header.neutral)
             }
+            briefingView[page.id] = (page, generated, copy)
             return copy
         }
     }
+    private typealias HeaderParts = (generated: String, neutral: String, statement: String, recorded: String)
+    /// round-end-freeze-fix: teammateView's result per page, for the exact page (and name, or headers) it came from.
+    private static let viewLock = NSLock()
+    nonisolated(unsafe) private static var recordView: [UUID: (input: LibraryPage, name: String, header: HeaderParts?, output: LibraryPage)] = [:]
+    nonisolated(unsafe) private static var briefingView: [UUID: (input: LibraryPage, headers: [String], output: LibraryPage)] = [:]
 }

@@ -405,6 +405,9 @@ private final class PersistenceCompletion: @unchecked Sendable {
         var answerDeliveryError: String? = nil
         /// Still being written to disk; it is dispatched only once that write lands.
         var saving = true
+        /// round-end-freeze-fix: a follow-up waiting for its briefing, prepared off the main thread. It
+        /// finishes in its own room's session (`inSession`), so Jason may switch rooms meanwhile.
+        var continuesInSession = false
         /// The room took it. Only an explicit answer-delivery failure may restore it.
         var accepted = false
         /// The composer text and attachments it took, put back if it is never sent.
@@ -978,6 +981,32 @@ private final class PersistenceCompletion: @unchecked Sendable {
             persistenceWriteCount += 1; return true
         } catch { saveFailed(error, room: savingRoomID); return false }
     }
+    /// round-end-freeze-fix: save()'s snapshot, taken now and written in order on the serial
+    /// persistence queue, without the main thread waiting. The task says whether it landed; a failure
+    /// is reported exactly as save() reports it.
+    private func saveInOrder() -> Task<Bool, Never> {
+        flushDeltas(); scheduledSave?.cancel(); scheduledSave = nil
+        guard storageError == nil, !updateProtectingLibrary else { return Task { false } }
+        backgroundSaveDirty = false  // this write already carries the latest state
+        persistenceRevision &+= 1
+        let revision = persistenceRevision, workspace = workspaceSnapshot(), persister = currentPersister()
+        let roomID = savingRoomID
+        let completion = PersistenceCompletion()
+        persistenceQueue.async {
+            completion.result = Result { try persister.persist(workspace, revision: revision) }
+            completion.ready.signal()
+        }
+        return Task { @MainActor [weak self] in
+            let result: Result<Void, Error> = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async { completion.ready.wait(); continuation.resume(returning: completion.result!) }
+            }
+            guard let self else { return false }
+            switch result {
+            case .success: self.persistenceWriteCount += 1; return true
+            case .failure(let error): self.saveFailed(error, room: roomID); return false
+            }
+        }
+    }
     /// The same durable snapshot as save(), but validation, encoding and the atomic write run on
     /// the serial persistence queue while the main thread stays responsive. Ordering with every
     /// other save is preserved by that queue, so a newer snapshot always lands last.
@@ -1344,7 +1373,8 @@ private final class PersistenceCompletion: @unchecked Sendable {
             return "This room's connection is still being set up. Click the other room again in a moment; nothing was lost."
         }
         // A message still being written to disk is dispatched from this screen; wait for it.
-        guard !outgoing.values.contains(where: \.saving) else { return "Saving your message. Switch again in a moment; nothing was cancelled." }
+        // round-end-freeze-fix: except a follow-up waiting for its briefing, which finishes in its own session.
+        guard !outgoing.values.contains(where: { $0.saving && !$0.continuesInSession }) else { return "Saving your message. Switch again in a moment; nothing was cancelled." }
         return nil
     }
     /// Leaving a room whose replies are still coming in: its whole session (connection,
@@ -2487,24 +2517,37 @@ private final class PersistenceCompletion: @unchecked Sendable {
     @discardableResult func refreshProjectMemory(room id: UUID, project projectID: UUID, adding notes: [MemoryNote] = [], sourceRequest: String? = nil, now: Date = Date(), persist: Bool = true) -> Bool {
         guard storageError == nil, savedConversation(id)?.projectID == projectID, let p = projects.firstIndex(where: { $0.id == projectID }) else { return false }
         let before = projects[p].library
+        // round-end-freeze-fix: nothing to add, the same notes and pages this refresh last left, and no
+        // note has moved in or out of Recent's or the Index's time windows since: the pages would come
+        // out exactly the same, so the walk over every note is skipped.
+        if notes.isEmpty, let last = lastRefresh[projectID], now >= last.at, last.library == (before ?? []),
+           last.memory == (projects[p].memory ?? []), !ProjectMemory.windowsMoved(before ?? [], from: last.at, to: now) {
+            return true
+        }
+        // Remembered only when the pages now held are this refresh's own result (never after an error
+        // or a save that was rolled back, so those are tried again next time).
+        func remember() { lastRefresh[projectID] = (projects[p].library ?? [], projects[p].memory ?? [], now) }
         do {
             var pages = before ?? []
             // Preserve new notes with provenance first. Legacy notes have explicitly unknown sources.
             if !notes.isEmpty { pages = try ProjectMemory.updatedPages(pages, notes: notes, roomID: id, requestID: sourceRequest, now: now) }
             pages = try ProjectMemory.updatedPages(pages, notes: projects[p].memory ?? [], roomID: nil, requestID: nil, now: now)
-            guard pages != (before ?? []) else { return true }
+            guard pages != (before ?? []) else { remember(); return true }
             // Backfill only appends records and replaces briefings in place.
             for (i, previous) in (before ?? []).enumerated() where pages[i] != previous {
                 try archiveLibraryPage(previous, projectID: projectID)
             }
             projects[p].library = pages
             if persist, !save() { projects[p].library = before; return false }
+            remember()
             return true
         } catch {
             status = "The shared memory briefing could not be refreshed. Existing pages are unchanged. " + error.localizedDescription
             return false
         }
     }
+    /// round-end-freeze-fix: the pages and notes each Project's last refresh left, and when it ran.
+    private var lastRefresh: [UUID: (library: [LibraryPage], memory: [MemoryNote], at: Date)] = [:]
     /// Copies chosen Obsidian notes into this Project's Alexandria (Vaults shelf).
     /// The vault itself is only read, never changed. Saved once, atomically.
     func importVaultNotes(_ notes: [VaultNote], vaultName: String, vaultID: String = "") -> VaultImportReport {
@@ -3754,7 +3797,7 @@ private final class PersistenceCompletion: @unchecked Sendable {
         // Rank this room's immutable snapshot alongside the durable write. The
         // selection is consumed only after both complete and the session is checked.
         let snapshot = memoryRequest()
-        let preparation = Task.detached(priority: .userInitiated) { snapshot.prepare(query: text) }
+        let preparation = Task.detached(priority: .userInitiated) { snapshot.choose(query: text) }
         let settingsPayload: [String: Any] = captured.mapValues { setting in ["model": setting.model ?? NSNull(), "effort": setting.effort ?? NSNull(), "speed": setting.speed ?? NSNull()] as [String: Any] }
         grokCopyChoice[conversation.id] = nil
         var payload: [String: Any] = ["action": "send", "grokSmallerCopies": grokCopies, "requestId": request, "text": text, "textIsFiller": fillerText, "answerDelivery": askID != nil, "recoverFirstTurns": !automaticPass && !automaticTask && askID == nil, "targets": selected, "teamSettings": settingsPayload, "waitForBusy": true, "buildArtifacts":buildArtifacts, "workingSummary": workingSummary(room: conversation.id, excluding: request), "openFloor": openFloor, "readFirst": openFloor && preferences.readFirst, "attachments": attachments.map { ["name": $0.name, "mimeType": $0.mimeType, "data": $0.data.base64EncodedString()] }]
@@ -3773,12 +3816,15 @@ private final class PersistenceCompletion: @unchecked Sendable {
             let sendSave = PerformanceSignposts.begin("Send: save before dispatch")
             let stored = await self.saveDurably()
             PerformanceSignposts.end("Send: save before dispatch", sendSave)
-            let prepared = stored ? await preparation.value : nil
-            self.inSession(token) { self.messageSaved(request: request, stored: stored, token: token, conversationID: conversationID, selected: selected, payload: payload, sendingStatus: sendingStatus, memoryStamp: memoryStamp, prepared: prepared) }
+            let first = stored ? await preparation.value : nil
+            // fix-2 / round-end-freeze-fix: chosen again, off the main thread, if the Project changed meanwhile.
+            var chosen: MemoryCapsule.Choice? = nil
+            if let first { chosen = await self.freshBriefing(first, snapshot: snapshot, stamp: memoryStamp, query: text, room: conversationID) { true } }
+            self.inSession(token) { self.messageSaved(request: request, stored: stored, token: token, conversationID: conversationID, selected: selected, payload: payload, sendingStatus: sendingStatus, chosen: chosen) }
         }
     }
     /// A sent message's save landed (or failed), in the session it was sent from.
-    private func messageSaved(request: String, stored: Bool, token: UUID, conversationID: UUID, selected: [String], payload: [String: Any], sendingStatus: String, memoryStamp: Int, prepared: MemoryRequest.Prepared?) {
+    private func messageSaved(request: String, stored: Bool, token: UUID, conversationID: UUID, selected: [String], payload: [String: Any], sendingStatus: String, chosen: MemoryCapsule.Choice?) {
         var payload = payload
         self.outgoing[request]?.saving = false
         // Disconnected or superseded while saving: whatever retired it already settled it.
@@ -3789,7 +3835,7 @@ private final class PersistenceCompletion: @unchecked Sendable {
         let remaining = selected.filter { !excluded.contains($0) }
         // Never dispatch late into a room that is no longer this session's.
         let present = self.conversation.id == conversationID
-        guard stored, let prepared, self.storageError == nil, !self.stopping, !remaining.isEmpty, present else {
+        guard stored, let chosen, self.storageError == nil, !self.stopping, !remaining.isEmpty, present else {
             // Room wiring step 4: the unsent message is settled in the room it was sent
             // from, and its draft goes back to that room's composer, on screen or not.
             let detail = !stored ? "Not sent · this message could not be saved. Your draft is kept." : present || self.stopping || remaining.isEmpty ? "Not sent · stopped before dispatch." : "Not sent · its room closed before dispatch. Your draft is kept."
@@ -3821,9 +3867,10 @@ private final class PersistenceCompletion: @unchecked Sendable {
             payload["backgroundJobContext"] = "The requested background task cannot continue with the current access or task state. Explain that from the saved results without starting work."
         }
         // fix-2: a note forgotten, corrected or marked outdated while this was saving: the
-        // memory is chosen again, without it.
-        if let text = payload["text"] as? String {
-            let memory = memoryStamp == memoryChanges ? prepared() : memorySelection(query: text)
+        // memory was chosen again, without it (off the main thread, before this ran).
+        if payload["text"] is String {
+            MemoryCapsule.record(chosen)
+            let memory = chosen.selection
             payload["projectMemory"] = memory.text; payload["projectMemoryManifest"] = memory.manifest.json; payload["projectMemoryParts"] = MemoryCapsule.payload(for: memory.text)
             payload["projectMemoryOmissions"] = MemoryCapsule.omissionsPayload(memory.omissions)
         }
@@ -3861,6 +3908,7 @@ private final class PersistenceCompletion: @unchecked Sendable {
     func stop() {
         disarmStop()
         let id = sessionRoomID ?? conversation.id
+        stopPresses[id, default: 0] += 1
         roomFollowUps.endRounds(room: id)
         saveSoon()
         // Stop and task continuation address the same owning room.
@@ -4202,15 +4250,18 @@ private final class PersistenceCompletion: @unchecked Sendable {
     /// Callable by the room event path; the finished turn is durable before any new chat.
     func afterTurn(room id: UUID, request: String, completed: Bool) {
         // Slice 1 has already settled this room and emitted its own finish signal.
-        // Persist the finished turn before reserving any chat follow-up, even off screen.
-        _ = save()
+        // Persist the finished turn before any chat follow-up is sent, even off screen.
+        // round-end-freeze-fix: written on the serial persistence queue (so it still lands before any
+        // later save) without the window waiting for it; a follow-up waits for it, off the main thread,
+        // before it is dispatched.
+        let turnSaved = saveInOrder()
         prepareFollowUps()
         // A late finish from an older dispatch may be what finally frees the room.
         // The planner only reads the current message's handoff ledger.
         let current = savedConversation(id)
         let plannerRequest = followUpOwners.owner(id)?.relayActive == true ? request :
             (current?.messages.last(where: Self.isDispatchInput)?.requestId ?? request)
-        performFollowUp(roomFollowUps.afterTurn(room: id, request: plannerRequest, completed: completed))
+        performFollowUp(roomFollowUps.afterTurn(room: id, request: plannerRequest, completed: completed), after: turnSaved)
         saveSoon()
         // The legacy relay fields belong to the live session, even when the test
         // hook shows another room. Keep them in sync so parking cannot revive Pass.
@@ -4346,7 +4397,8 @@ private final class PersistenceCompletion: @unchecked Sendable {
         guard sessionRoomID == id, room?.isOpen == true else { return false }
         return performFollowUp(roomFollowUps.roomShown(id))
     }
-    @discardableResult private func performFollowUp(_ next: RoomFollowUp?) -> Bool {
+    /// `after`: a save of the finished turn that must land before this follow-up is dispatched.
+    @discardableResult private func performFollowUp(_ next: RoomFollowUp?, after turnSaved: Task<Bool, Never>? = nil) -> Bool {
         guard let next else { return false }
         let id = next.room
         guard let owner = followUpOwners.owner(id) else { return false }
@@ -4358,32 +4410,92 @@ private final class PersistenceCompletion: @unchecked Sendable {
               let request = next.request, let pending = owner.outgoing[request],
               let room = savedConversation(id), let input = room.messages.first(where: { $0.requestId == request && Self.isDispatchInput($0) }) else { return false }
         if input.author == ReplyScroll.userAuthor { computer?.noteJasonMessage(RoomFollowUps.key(id)) }
-        addOutgoing(request, Outgoing(askID: pending.askID, draft: pending.draft, attachments: pending.attachments, targets: pending.targets, room: id))
+        var reserved = Outgoing(askID: pending.askID, draft: pending.draft, attachments: pending.attachments, targets: pending.targets, room: id)
+        reserved.continuesInSession = true
+        addOutgoing(request, reserved)
         if outgoing.count == 1 { builderChimedThisTurn = false }
         restoreFollowUpPresentation(id)
         status = owner.status
         let refreshed = room.projectID.map { refreshProjectMemory(room: id, project: $0, persist: false) } ?? false
-        let memory = memorySelection(query: input.text, room: id)
         let artifacts = room.messages.filter { $0.author == "Builder" && $0.requestId.flatMap(UUID.init(uuidString:)) != nil && !$0.text.isEmpty }.suffix(8).map { ["id": $0.requestId!, "text": $0.text, "state": $0.state] }
-        let token = generation, memoryStamp = memoryChanges
+        let token = generation, memoryStamp = memoryChanges, stops = stopCount(id)
         followUpRouter.command = { [weak self] room, payload in
-            guard let self, self.conversation.id == room, self.sessionRoomID == room else { return }
+            // The room's own session only: on screen, or (round-end-freeze-fix) swapped in behind the
+            // room now on screen, so nothing reaches the newly selected room.
+            guard let self, self.sessionRoomID == room, self.conversation.id == room || self.inBackgroundContext else { return }
             self.command(payload)
         }
+        // round-end-freeze-fix: the next speaker's saved-notes briefing is chosen off the main thread,
+        // from a snapshot of this room's Project; the window gets back only the finished briefing.
+        let snapshot = memoryRequest(forRoom: id)
+        let query = input.text
+        let preparation = Task.detached(priority: .userInitiated) { snapshot.choose(query: query) }
         Task { [weak self] in
             guard let self else { return }
+            // The finished turn is on disk before anything else happens (it was the synchronous save).
+            _ = await turnSaved?.value
             let stored = refreshed ? await self.saveDurably() : false
-            // In the room's own session: a live pane's follow-up continues there.
+            let first = await preparation.value
+            // fix-2: chosen again (still off the main thread) if a note was forgotten, corrected or
+            // marked outdated meanwhile. Not at all once nobody is waiting for it.
+            let chosen = await self.freshBriefing(first, snapshot: snapshot, stamp: memoryStamp, query: query, room: id) { [weak self] in
+                self?.followUpWanted(id: id, request: request, token: token, stops: stops) == true
+            }
+            // In the room's own session: a live pane's follow-up continues there, and a room left for
+            // another one keeps going in its own session (never delivered into the room now on screen).
             self.inSession(token) {
-                // fix-2: chosen again if a note was forgotten, corrected or marked outdated meanwhile.
-                let current = memoryStamp == self.memoryChanges ? memory : self.memorySelection(query: input.text, room: id)
-                self.followUpSaved(id: id, request: request, owner: owner, stored: stored, input: input, artifacts: artifacts, memory: current, targets: pending.targets)
+                if let chosen { MemoryCapsule.record(chosen) }
+                self.followUpSaved(id: id, request: request, owner: owner, stored: stored, input: input, artifacts: artifacts, memory: chosen?.selection,
+                                   targets: pending.targets, stopped: self.stopCount(id) != stops)
             }
         }
         return true
     }
-    private func followUpSaved(id: UUID, request: String, owner: RoomOwner, stored: Bool, input: Message, artifacts: [[String: String]], memory: MemoryCapsule.Selection, targets: [String]) {
-        guard self.conversation.id == id, self.outgoing[request] != nil else { return }
+    /// round-end-freeze-fix: Stop presses per room, so a briefing that finishes after one can tell.
+    private var stopPresses: [UUID: Int] = [:]
+    private func stopCount(_ id: UUID) -> Int { stopPresses[id] ?? 0 }
+    /// Whether a follow-up still waits for its briefing: its session is alive, its message still
+    /// reserved, and no Stop came since. Read on the main thread.
+    private func followUpWanted(id: UUID, request: String, token: UUID, stops count: Int) -> Bool {
+        guard stopCount(id) == count else { return false }
+        if generation == token { return outgoing[request] != nil && !stopping }
+        guard let parked = parkedSessions.first(where: { $0.state.generation == token }) else { return false }
+        return parked.state.outgoing[request] != nil && !parked.state.stopping
+    }
+    /// round-end-freeze-fix: a briefing chosen off the main thread is used only if the Project still
+    /// reads the same; otherwise it is chosen again, off the main thread too, so a note saved,
+    /// corrected or forgotten meanwhile counts at once. nil when nobody waits for it any more.
+    func freshBriefing(_ first: MemoryCapsule.Choice, snapshot: MemoryRequest, stamp: Int, query: String, room id: UUID,
+                       wanted: () -> Bool) async -> MemoryCapsule.Choice? {
+        var chosen = first, read = snapshot, stamp = stamp
+        for _ in 0..<4 {
+            guard wanted() else { return nil }
+            let current = memoryRequest(forRoom: id)
+            if stamp == memoryChanges, current.readsSame(as: read) { return chosen }
+            read = current; stamp = memoryChanges
+            let next = read
+            chosen = await Task.detached(priority: .userInitiated) { next.choose(query: query) }.value
+            briefingRechosen &+= 1
+        }
+        // freshness fix (review of e98d284d): the Project changed during every try, so the last choice
+        // is checked like the others. If it is stale too, choose once more right here. Nothing can
+        // change on the main thread while it runs, so a note forgotten a moment ago is never sent.
+        guard wanted() else { return nil }
+        let current = memoryRequest(forRoom: id)
+        if stamp == memoryChanges, current.readsSame(as: read) { return chosen }
+        briefingRechosen &+= 1
+        return current.choose(query: query)
+    }
+    /// Briefings chosen again because the Project changed while they were prepared (tests, receipts).
+    private(set) var briefingRechosen = 0
+    private func followUpSaved(id: UUID, request: String, owner: RoomOwner, stored: Bool, input: Message, artifacts: [[String: String]], memory chosen: MemoryCapsule.Selection?,
+                               targets: [String], stopped: Bool = false) {
+        // round-end-freeze-fix: the room's own session, on screen or swapped in behind the room now on screen.
+        guard self.conversation.id == id || (self.inBackgroundContext && self.sessionRoomID == id), self.outgoing[request] != nil else { return }
+        // Stopped while its briefing was prepared (or nobody waited for it any more): it is never sent,
+        // and a late briefing never restarts the conversation.
+        let cancelled = stopped || chosen == nil
+        let memory = chosen ?? (text: "", manifest: MemoryManifest(), omissions: [])
         self.outgoing[request]?.saving = false
         // Conversation rounds: a round invitation that was stopped or replaced while it
         // was saving is never dispatched late.
@@ -4397,7 +4509,7 @@ private final class PersistenceCompletion: @unchecked Sendable {
         let jobProblem = jobTurn ? (card.map { self.backgroundJobTurnProblem($0, in: id) } ?? "The saved job is unavailable.") : nil
         let job = jobTurn ? resumableBackgroundJob(request, in: id) : nil
         let jobRevoked = jobProblem != nil
-        owner.editOutgoing(request) { $0.excluded = staleRound || jobRevoked ? Set(targets) : (self.outgoing[request]?.excluded ?? []) }
+        owner.editOutgoing(request) { $0.excluded = staleRound || jobRevoked || cancelled ? Set(targets) : (self.outgoing[request]?.excluded ?? []) }
         if self.stopping { owner.beginStopping() }
         let room = self.savedConversation(id)
         let history = room?.messages.filter { ["sent", "completed"].contains($0.state) } ?? []

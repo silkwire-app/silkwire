@@ -32,7 +32,7 @@ import Foundation
 
     @MainActor static func main() async throws {
         setbuf(stdout, nil)
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-memory-baseline-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("silkwire-memory-baseline-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let stage = WorkspaceEnvironment(staging: true, library: root.appendingPathComponent("Staging"))
         let source = stage.sources.appendingPathComponent("fixture")

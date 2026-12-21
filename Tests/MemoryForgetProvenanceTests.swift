@@ -315,7 +315,7 @@ import SwiftUI
 
     @MainActor static func main() async throws {
         setbuf(stdout, nil)
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("MemoryForgetProvenance-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("MemoryForgetProvenance-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         AgentBriefing.folderOverride = root.appendingPathComponent("Synthetic About You"); AgentBriefing.usePreferencesBackstop = false; try? BetaNameDisclosure.acknowledge(AgentBriefing.systemFolder) // already answered the Beta name notice
         var profile = UserProfile(); profile.preferredName = "Robin"

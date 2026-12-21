@@ -9,7 +9,7 @@ import Foundation
         print((pass ? "PASS " : "FAIL ") + label)
     }
     @MainActor static func main() async throws {
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-outdated-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("silkwire-outdated-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let start = Date().addingTimeInterval(-3_600)

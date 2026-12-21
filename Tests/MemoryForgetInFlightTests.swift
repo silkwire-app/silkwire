@@ -95,7 +95,7 @@ import Foundation
         setbuf(stdout, nil)
         HeldTransport.held = nil; HeldTransport.sends = []
         print("FORGET WITH FUTURE: " + (oversized ? "oversized" : "complete"))
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-forget-in-flight-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("silkwire-forget-in-flight-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = root.appendingPathComponent("library")
         try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)

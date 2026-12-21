@@ -406,9 +406,11 @@ extension View {
 struct TeammateAvatar: View {
     let name: String
     var size: CGFloat = 40
+    /// A larger letter in the same circle (the replying pill).
+    var snug = false
     var body: some View {
         Text(String(name.prefix(1)).uppercased())
-            .font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(Color.primary)
+            .font(.system(size: size * (snug ? 0.55 : 0.42), weight: .semibold)).foregroundStyle(Color.primary)
             .frame(width: size, height: size)
             .background(SilkwireTheme.identity(name).opacity(0.24), in: Circle())
             .overlay(Circle().strokeBorder(SilkwireTheme.identity(name).opacity(0.75), lineWidth: size > 50 ? 2.5 : 1.5))

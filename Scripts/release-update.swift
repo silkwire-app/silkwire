@@ -243,6 +243,30 @@ private func checkReleaseFields(_ app: URL, _ expected: ReleaseFields) throws {
         problems.append("Sparkle: Contents/MacOS/Silkwire is missing or not an executable")
     }
 
+    // Every program inside opens on the oldest macOS the app says it supports. The update helper once
+    // needed the build Mac's macOS, so updates stopped on every older Mac (builds 18 and 19).
+    let oldest = info["LSMinimumSystemVersion"] as? String
+    if oldest == nil { problems.append("Oldest macOS: LSMinimumSystemVersion is missing") }
+    let contents = app.appendingPathComponent("Contents")
+    let magics: Set<Data> = [Data([0xCF, 0xFA, 0xED, 0xFE]), Data([0xCE, 0xFA, 0xED, 0xFE]), Data([0xCA, 0xFE, 0xBA, 0xBE]), Data([0xCA, 0xFE, 0xBA, 0xBF])]
+    for case let file as URL in files.enumerator(at: contents, includingPropertiesForKeys: [.isRegularFileKey]) ?? .init() {
+        guard let oldest, (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+              let handle = try? FileHandle(forReadingFrom: file) else { continue }
+        let magic = (try? handle.read(upToCount: 4)) ?? Data(); try? handle.close()
+        guard magics.contains(magic) else { continue }
+        let name = file.path.range(of: ".app/").map { String(file.path[$0.upperBound...]) } ?? file.lastPathComponent
+        guard let commands = try? run("/usr/bin/otool", ["-arch", "all", "-l", file.path], capture: true) else {
+            problems.append("Oldest macOS: \(name) couldn't be read"); continue
+        }
+        let needs = commands.split(separator: "\n").compactMap { line -> String? in
+            let words = line.split(separator: " ")
+            return words.count == 2 && words[0] == "minos" ? String(words[1]) : nil
+        }
+        for need in Set(needs) where need.compare(oldest, options: .numeric) == .orderedDescending {
+            problems.append("Oldest macOS: \(name) needs macOS \(need), but the app says \(oldest)")
+        }
+    }
+
     // Public update key: exactly the release key in the key file.
     let keyText = info["SUPublicEDKey"] as? String
     let key = keyText.flatMap { Data(base64Encoded: $0) }

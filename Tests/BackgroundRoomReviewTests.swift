@@ -33,7 +33,7 @@ import AppKit
     let box = Box()
     init(firstAgent: String = "claude", sql: Bool = true) throws {
         self.sql = sql
-        root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("BackgroundIndependent-" + UUID().uuidString)
+        root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("BackgroundIndependent-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var ps: [Project] = [], rooms: [Conversation] = []
         for i in 0..<3 {

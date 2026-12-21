@@ -49,6 +49,12 @@ enum MemoryCapsule {
     private static func isUncased(_ term: String) -> Bool {
         term.contains(where: \.isLetter) && term.lowercased() == term.uppercased()
     }
+    /// round-end-freeze-fix: the same rule, for RecallIndex.
+    static func isUncasedTerm(_ term: String) -> Bool { isUncased(term) }
+    /// `score([term], in: text) > 0` for a text already prepared (Recall.prepare splits it the same way).
+    static func scores(_ term: String, in text: Recall.Prepared) -> Bool {
+        term.count >= 4 || isUncased(term) ? text.lowered.contains(term) : text.words.contains(term)
+    }
     /// Short terms match whole words only, so "api" does not match "capital".
     static func score(_ terms: Set<String>, in text: String) -> Int {
         let lowered = text.lowercased()
@@ -72,8 +78,26 @@ enum MemoryCapsule {
     }
     /// A note as a teammate reads it. The author label follows the user's name-sharing choice (fix 3).
     static func noteEntry(_ note: MemoryNote) -> String { noteEntry(note, author: MemoryNames.promptLabel(note.author)) }
-    static func noteEntry(_ note: MemoryNote, author: String) -> String {
+    #if SILKWIRE_TEST_HARNESS
+    /// Tests only: check every size measured while choosing against the assembled text.
+    nonisolated(unsafe) static var verifyMeasure = false
+    #endif
+    /// round-end-freeze-fix: one formatter per time zone, not one per note line (a briefing writes
+    /// thousands). A new formatter takes the current time zone, so one is made again if it changes.
+    /// Formatting with a shared DateFormatter is thread-safe on macOS.
+    nonisolated(unsafe) private static var entryDateFormatter: DateFormatter?
+    private static let entryDateLock = NSLock()
+    private static var entryDate: DateFormatter {
+        let zone = TimeZone.current
+        entryDateLock.lock(); defer { entryDateLock.unlock() }
+        if let formatter = entryDateFormatter, formatter.timeZone == zone { return formatter }
         let formatter = DateFormatter(); formatter.dateFormat = "MMM d"; formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        entryDateFormatter = formatter
+        return formatter
+    }
+    static func noteEntry(_ note: MemoryNote, author: String) -> String {
+        let formatter = entryDate
         // memory-part2: a note waiting for the user's answer is never sent as current.
         let pending = note.pending.map { " [" + ($0.newer ? DecisionConflicts.newerLabel : DecisionConflicts.heldLabel) + "]" } ?? ""
         return "- [\(note.kind)] [\(note.statementLabel)]\(pending) \(note.text) (\(author), \(formatter.string(from: note.createdAt)); note \(note.id.uuidString)" + (note.corrects.map { "; corrects " + $0.uuidString } ?? "")
@@ -121,6 +145,25 @@ enum MemoryCapsule {
     /// around its match to send instead of the page's opening.
     static func select(notes allNotes: [MemoryNote], pinned: [LibraryPage], recalled: [LibraryPage], future: [LibraryPage] = [], extras: [String] = [], limit: Int = TeamMemory.deliveredLimit,
                        decisions: DecisionsPage.Briefing? = nil, passages: [UUID: String]? = nil) -> Selection {
+        let chosen = choose(notes: allNotes, pinned: pinned, recalled: recalled, future: future, extras: extras, limit: limit, decisions: decisions, passages: passages)
+        record(chosen)
+        return chosen.selection
+    }
+    /// round-end-freeze-fix: one selection, worked out without touching the caches below, so it can be
+    /// chosen off the main thread. `record` then notes what it sent, on the main thread, in the same
+    /// order `select` always did.
+    struct Choice {
+        var selection: Selection
+        fileprivate var pageEntries: [(id: UUID, entry: String)]
+        fileprivate var parts: [Part]
+    }
+    static func record(_ choice: Choice) {
+        for sent in choice.pageEntries { rememberPageEntry(sent.id, sent.entry) }
+        remember(choice.selection.text, parts: choice.parts)
+    }
+    static func choose(notes allNotes: [MemoryNote], pinned: [LibraryPage], recalled: [LibraryPage], future: [LibraryPage] = [], extras: [String] = [], limit: Int = TeamMemory.deliveredLimit,
+                       decisions: DecisionsPage.Briefing? = nil, passages: [UUID: String]? = nil) -> Choice {
+        var pageEntries: [(id: UUID, entry: String)] = []
         let notes = allNotes.filter { !$0.isOutdated }
         func line(_ note: MemoryNote) -> String { noteEntry(note) }
         let noteIDs = Set(notes.map(\.id))
@@ -138,29 +181,55 @@ enum MemoryCapsule {
         }
         // lean-briefing-1: the same text, labelled. "always" parts belong to this message
         // (corrections, notes matched to it, the count); the rest are standing sections.
+        let correctionsHead = "User corrections:\n", standingHead = "Standing decisions and preferences:\n"
+        /// The "recent" placeholder when no recent note travels and there are no corrections.
+        func recentPlaceholder() -> String {
+            // fix-1: notes recalled into the decisions section are delivered, not missing.
+            let elsewhere = !notes.isEmpty && notes.allSatisfy { delivered.contains($0.id) }
+            return notes.isEmpty ? "(No saved notes yet.)" : elsewhere ? "(The saved notes for this message are in the decisions section above.)" : "(No saved note fit here; see the count below.)"
+        }
         func assembleParts(notice text: String?, added: [String] = []) -> [Part] {
             var parts = [Part(key: "header", text: TeamMemory.header, always: true)]
             // Chosen for this message, so it always travels in full (never an "unchanged" pointer).
             if !decisionsText.isEmpty { parts.append(Part(key: "decisions", text: decisionsText, always: true)) }
-            if !corrections.isEmpty { parts.append(Part(key: "corrections", text: "User corrections:\n" + corrections.joined(separator: "\n"), always: true)) }
+            if !corrections.isEmpty { parts.append(Part(key: "corrections", text: correctionsHead + corrections.joined(separator: "\n"), always: true)) }
             if !reserved.isEmpty { parts.append(Part(key: "future", text: reserved.joined(separator: "\n"), always: false)) }
             if !pages.isEmpty { parts.append(Part(key: "pinned", text: pages.joined(separator: "\n"), always: false)) }
             if !matches.isEmpty { parts.append(Part(key: "matches", text: matches.joined(separator: "\n"), always: true)) }
-            if !standing.isEmpty { parts.append(Part(key: "standing", text: "Standing decisions and preferences:\n" + standing.joined(separator: "\n"), always: false)) }
+            if !standing.isEmpty { parts.append(Part(key: "standing", text: standingHead + standing.joined(separator: "\n"), always: false)) }
             if !recent.isEmpty { parts.append(Part(key: "recent", text: recent.joined(separator: "\n"), always: false)) }
-            else if corrections.isEmpty {
-                // fix-1: notes recalled into the decisions section are delivered, not missing.
-                let elsewhere = !notes.isEmpty && notes.allSatisfy { delivered.contains($0.id) }
-                parts.append(Part(key: "recent", text: notes.isEmpty ? "(No saved notes yet.)" : elsewhere ? "(The saved notes for this message are in the decisions section above.)" : "(No saved note fit here; see the count below.)", always: false))
-            }
+            else if corrections.isEmpty { parts.append(Part(key: "recent", text: recentPlaceholder(), always: false)) }
             if let text { parts.append(Part(key: "notice", text: text, always: true)) }
             parts.append(Part(key: "saveGuidance", text: saveGuidance, always: false))
             for (index, extra) in added.enumerated() { parts.append(Part(key: "extra.\(addedKeys.count > index ? addedKeys[index] : index)", text: extra, always: false)) }
             return parts
         }
+        /// round-end-freeze-fix: `assemble(notice:added:).utf16.count`, added up from the pieces instead
+        /// of building the whole text after every candidate line (UTF-16 lengths add up exactly; each
+        /// "\n" a join puts between pieces is one more). The same parts, in the same cases, as above.
+        func measure(notice text: String?, added: [String] = []) -> Int {
+            var total = 0, count = 0
+            func add(_ n: Int) { total += n; count += 1 }
+            func joined(_ pieces: [String]) -> Int { pieces.reduce(0) { $0 + $1.utf16.count } + max(0, pieces.count - 1) }
+            add(TeamMemory.header.utf16.count)
+            if !decisionsText.isEmpty { add(decisionsText.utf16.count) }
+            if !corrections.isEmpty { add(correctionsHead.utf16.count + joined(corrections)) }
+            if !reserved.isEmpty { add(joined(reserved)) }
+            if !pages.isEmpty { add(joined(pages)) }
+            if !matches.isEmpty { add(joined(matches)) }
+            if !standing.isEmpty { add(standingHead.utf16.count + joined(standing)) }
+            if !recent.isEmpty { add(joined(recent)) } else if corrections.isEmpty { add(recentPlaceholder().utf16.count) }
+            if let text { add(text.utf16.count) }
+            add(saveGuidance.utf16.count)
+            for extra in added { add(extra.utf16.count) }
+            #if SILKWIRE_TEST_HARNESS
+            if MemoryCapsule.verifyMeasure { precondition(total + max(0, count - 1) == assemble(notice: text, added: added).utf16.count, "measure differs from the assembled text") }
+            #endif
+            return total + max(0, count - 1)
+        }
         // Selection always leaves room for the longest possible count of omitted notes.
         let worst = notes.isEmpty ? nil : notice(notes.count)
-        func size() -> Int { assemble(notice: worst).utf16.count }
+        func size() -> Int { measure(notice: worst) }
 
         // memory-part1: the decisions page. Entries that match this message come first of all,
         // each whole; the page's other entries come after matching pages and saved decisions
@@ -226,7 +295,7 @@ enum MemoryCapsule {
             }
             guard size() <= limit else { matches.removeLast(); continue }
             // Only a saved note's page can be forgotten or corrected while a turn is running.
-            if passages?[page.id] != nil, ProjectMemory.isRecord(page) { rememberPageEntry(page.id, matches.last!) }
+            if passages?[page.id] != nil, ProjectMemory.isRecord(page) { pageEntries.append((page.id, matches.last!)) }
             taken += 1; shownPages.insert(page.id); sentPages.append(.init(id: page.id, revision: page.revision))
             // A note and its own Alexandria page share an ID: the page now carries that note.
             if noteIDs.contains(page.id) { delivered.insert(page.id) }
@@ -249,15 +318,16 @@ enum MemoryCapsule {
         let omitted = notes.count - delivered.count
         let finalNotice = omitted > 0 ? notice(omitted) : nil
         var added: [String] = []
-        for (index, extra) in extras.enumerated() where !extra.isEmpty && assemble(notice: finalNotice, added: added + [extra]).utf16.count <= limit {
+        for (index, extra) in extras.enumerated() where !extra.isEmpty && measure(notice: finalNotice, added: added + [extra]) <= limit {
             added.append(extra); addedKeys.append(index)
         }
         let sentNotes = newest.map(\.id).filter(delivered.contains)
         let text = assemble(notice: finalNotice, added: added)
-        remember(text, parts: assembleParts(notice: finalNotice, added: added))
+        let parts = assembleParts(notice: finalNotice, added: added)
         let omission = decisionsText.isEmpty ? nil : decisions?.omission(decisionsOmitted)
         let omissions = [omission].compactMap { $0 }.filter { decisionsText.components(separatedBy: "\n").contains($0.line) }
-        return (text, MemoryManifest(notes: sentNotes, pages: sentPages, omittedNotes: omitted, extras: reserved.count + added.count), omissions)
+        return Choice(selection: (text, MemoryManifest(notes: sentNotes, pages: sentPages, omittedNotes: omitted, extras: reserved.count + added.count), omissions),
+                      pageEntries: pageEntries, parts: parts)
     }
 
     /// Recently sent passage entries of saved notes' pages, by page ID (memory-part1), so Forget

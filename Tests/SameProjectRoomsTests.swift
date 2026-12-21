@@ -9,7 +9,7 @@ import AppKit
             precondition(SameProjectTransport.requestLabel(in: prompt) == label, "Fixture must match the entire current request label")
         }
         print("PASS fixture exact current-request labels: C, CLAIM-D, CLAIM-E")
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("Silkwire-SameProject-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("Silkwire-SameProject-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Library"), withIntermediateDirectories: true, attributes: [.posixPermissions:0o700])
         let fixture = SameProjectVerification(environment: WorkspaceEnvironment(staging:true,library:root.appendingPathComponent("Library")))
         let store = fixture.makeStore()

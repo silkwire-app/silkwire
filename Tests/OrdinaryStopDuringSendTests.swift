@@ -56,7 +56,7 @@ import AppKit
         for sql in [false, true] {
             for how in ["stop", "stopTeammate"] {
                 let kind = (sql ? "SQLite" : "JSON") + ", " + how
-                let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("OrdinaryStop-" + UUID().uuidString)
+                let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("OrdinaryStop-" + UUID().uuidString)
                 var store: ConversationStore?
                 do {
                     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

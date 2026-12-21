@@ -15,6 +15,9 @@ import Foundation
 // other five replies are messages put in the room in the same state. Pausing, "Back to recent" and the
 // question count are set on the room's own state rather than clicked.
 //
+// Fuller avatars (the build after Beta 17): the pill is as tall as the buttons, the avatars nearly fill it,
+// Ari is slightly bigger than they are and never taller than the pill.
+//
 // SILKWIRE_PILL_SHOTS=<folder> keeps pictures. SILKWIRE_PILL_ONLY=<part,…> runs some parts.
 
 @MainActor private final class PillTransport: NativeAgentTransport {
@@ -75,9 +78,10 @@ private struct Row {
         let authors = ["Claude", "Codex", longEve, "Grok", longRouter, "Marguerite"]
         var preferences = WorkspacePreferences(); preferences.reduceMotion = true; preferences.completionChime = false; preferences.chimeIn = false; preferences.readFirst = false; preferences.openFloor = true
         preferences.grok.created = true; preferences.localOpenClawDisplayName = longEve; preferences.openRouterSeats = [router, second]
-        var project = Project(); project.name = "Launch"; project.participants = ["eve", "claude", "codex"]; project.autoPlaceholder = false
+        var project = Project(); project.name = "Launch"; project.participants = ["eve", "claude", "codex", "grok"]; project.autoPlaceholder = false
         let rooms: [Conversation] = ["One", "Two", "Three", "Four"].map { title in
             var c = Conversation(); c.projectID = project.id; c.title = title; c.roomMembers = project.participants; c.recipient = "claude"
+            c.openRouterMembers = [router, second].map { OpenRouterRoomMember(agent: $0.agent, sharing: .fromNow, cutoff: Date(), addedAt: Date(), approved: nil, earlier: []) }
             for n in 0..<60 {
                 let mine = n % 6 == 0
                 var m = Message(author: mine ? "Jason" : authors[n % 6 - 1], text: mine ? "Earlier question \(n)." : "Earlier answer \(n). It has enough plain words to take a line or two of the room.",
@@ -125,6 +129,8 @@ private struct Row {
             reverse[i].state = "completed"
             checkOrder(Array(ordered.dropLast(i + 1)))
         }
+
+        check(store.recipientPills == row, "the teammate row holds all six, in order: \(store.recipientPills)")
 
         // MARK: The window
         var window: PillWindow!, host: PillHost<AnyView>!, onTick: (() -> Void)?
@@ -198,8 +204,11 @@ private struct Row {
         func size(_ key: String, _ view: AnyView) -> CGSize { if let known = alone[key] { return known }; let s = NSHostingView(rootView: view).fittingSize; alone[key] = s; return s }
         func button(_ title: String) -> CGSize { size("b" + title, AnyView(Button(title) {}.buttonStyle(SoftAccentButtonStyle()).fixedSize())) }
         func plus(_ n: Int) -> CGFloat { size("+\(n)", AnyView(Text("+\(n)").font(.system(size: 11, weight: .semibold).monospacedDigit()).fixedSize())).width }
-        /// Ari (18) in 10 points of padding, then 8 and 18-point avatars 4 apart, then "+n".
-        func pillWidth(_ shown: Int, of n: Int) -> CGFloat { 38 + (shown == 0 ? 0 : 8 + CGFloat(shown) * 22 - 4 + (shown < n ? 4 + plus(n - shown) : 0)) }
+        /// Ari (31 alone, 26.5 beside avatars), then 20-point avatars 2.5 apart and 2.5 from the end, or "+n" in its own margins.
+        func pillWidth(_ shown: Int, of n: Int) -> CGFloat { 26.5 + (shown == 0 ? 4.5 : CGFloat(shown) * 22.5 + (shown < n ? 12 + plus(n - shown) : 2.5)) }
+        /// The pill is as tall as Last read and Latest, whatever they measure.
+        let tall = button("Latest ↓").height
+        check(tall == button("Last read ↑").height && tall == 25, "Last read and Latest are \(tall) points tall")
         func fitting(_ n: Int, in space: CGFloat) -> Int { (0...n).last { pillWidth($0, of: n) <= space + 0.01 } ?? 0 }
         func sentence(_ who: [String]) -> String { who.count == 1 ? who[0] + " is replying" : who.dropLast().joined(separator: ", ") + " and " + who[who.count - 1] + " are replying" }
         func title(_ node: Node) -> String {
@@ -219,10 +228,11 @@ private struct Row {
             try wait("room \(n + 1) is replying") { store.columnState(id)?.busy == true && messages(n).last?.state == "streaming" }
             let mine = messages(n).last!.id
             store.updateConversation(id) { room in
-                for author in authors.dropFirst() { room.messages.append(Message(author: author, text: "", state: "streaming")) }
+                // In the chat they stand in the opposite order to the teammate row.
+                for author in authors.dropFirst().reversed() { room.messages.append(Message(author: author, text: "", state: "streaming")) }
                 for i in room.messages.indices.suffix(6) { room.messages[i].text = "Words from this teammate, already on the page." }
             }
-            answering[n] = [mine] + messages(n).suffix(5).map(\.id)
+            answering[n] = [mine] + messages(n).suffix(5).reversed().map(\.id)
         }
         func replying(_ n: Int, _ who: Set<Int>) {
             store.updateConversation(rooms[n].id) { room in
@@ -274,7 +284,9 @@ private struct Row {
             let space = (row.buttons.first.map { $0.frame.minX - 8 } ?? right) - left
             if pill.frame.width > space + 0.6 { bad.append(String(format: "the pill is %.1f wide in %.1f", pill.frame.width, space)) }
             let want = fitting(who.count, in: space)
-            if abs(pill.frame.width - pillWidth(want, of: who.count)) > 0.6 || abs(pill.frame.height - 28) > 0.6 { bad.append(String(format: "the pill is %.1f × %.1f; %d of %d avatars in %.1f points is %.1f", pill.frame.width, pill.frame.height, want, who.count, space, pillWidth(want, of: who.count))) }
+            if abs(pill.frame.width - pillWidth(want, of: who.count)) > 0.6 || abs(pill.frame.height - tall) > 0.01 { bad.append(String(format: "the pill is %.1f × %.1f; %d of %d avatars in %.1f points is %.1f", pill.frame.width, pill.frame.height, want, who.count, space, pillWidth(want, of: who.count))) }
+            if let b = row.buttons.first, abs(b.frame.minY - pill.frame.minY) > 0.01 || abs(b.frame.maxY - pill.frame.maxY) > 0.01 { bad.append("the pill and the buttons don't line up: \(pill.frame), \(b.frame)") }
+            if want == 0 { bad.append(String(format: "no avatar beside Ari in %.1f points", space)) }   // never in a real room
             return bad
         }
         func shown(_ row: Row, of n: Int) -> String {
@@ -328,9 +340,16 @@ private struct Row {
                     for way in Ways.allCases where only?.contains("read") != true || way == .read {
                         for n in 0..<count { questions(n, q); replying(n, []) }
                         settleRow(count, way)
+                        // Wait until every room shows the buttons asked for; the mix itself is checked below.
+                        func ready() -> Bool {
+                            rows().allSatisfy { r in let t = r.buttons.map(title).joined(separator: "|"); return t.contains("Last read") == [.read, .readLatest, .readRecent].contains(way) && t.contains("Latest") == [.latest, .readLatest].contains(way) && t.contains("Back to recent") == [.recent, .readRecent].contains(way) }
+                        }
+                        for _ in 0..<4 where !ready() { print("    settling again: \(count), \(q), \(way.rawValue)"); settleRow(count, way) }
                         var bad: [String] = [], table: [String] = [], still: [[CGRect]] = []
                         // Nobody, then one to six, then finishing one by one from the first.
-                        let steps: [[Int]] = [[], [0], [0, 1], [0, 1, 2], [0, 1, 2, 3], [0, 1, 2, 3, 4], [0, 1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [2, 3, 4, 5], [3, 4, 5], [4, 5], [5], []]
+                        let steps: [[Int]] = [[], [0], [0, 1], [0, 1, 2], [0, 1, 2, 3], [0, 1, 2, 3, 4], [0, 1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [2, 3, 4, 5], [3, 4, 5], [4, 5], [5], [],
+                                              // Arriving in reverse, then finishing one by one from the last.
+                                              [5], [4, 5], [3, 4, 5], [2, 3, 4, 5], [1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4], [0, 1, 2, 3], [0, 1, 2], [0, 1], [0], []]
                         var titles = Set<String>()
                         for who in steps {
                             for n in 0..<count { replying(n, Set(who)) }
@@ -378,6 +397,45 @@ private struct Row {
             }
         }
 
+        // MARK: 2b. The exact width where an avatar turns into "+N", half a point at a time
+        if wanted("edge") {
+            try mount(1, width: 520); host.frame.size.width = 1500; window.setContentSize(NSSize(width: 1500, height: 1000)); pump(0.5)
+            for n in [2, 4, 6] {
+                defaults.set(520.0, forKey: widthKey); pump(0.3)
+                questions(0, 12); replying(0, Set(0..<n)); settleRow(1, .readRecent)
+                let who = Array(authors.prefix(n)), start = try firstRow()
+                var bad: [String] = [], last = shown(start, of: n), turns: [(CGFloat, String, String)] = [], measured = 0, resettled = 0
+                func at(_ width: Double) -> Row? {
+                    defaults.set(width, forKey: widthKey)
+                    for _ in 0..<40 { pump(0.01); if let c = columns().first, abs(c.width - start.column.width - CGFloat(width - 520)) < 0.01 { pump(0.02); return rows().first } }
+                    return nil
+                }
+                // Places are taken from the room's right and bottom edges: the typing box below re-wraps its own
+                // teammate chips at some widths, which moves the end of the whole conversation.
+                func look(_ width: Double) -> String {
+                    guard var row = at(width) else { bad.append("\(width): the room did not take that width"); return "" }
+                    // Re-wrapping the chat can bring the round's start into view, and Last read goes away by itself.
+                    // Scroll back up, so this stays about the width with all three buttons there.
+                    if row.buttons.count != 3 { resettled += 1; settleRow(1, .readRecent); row = rows()[0] }
+                    measured += 1
+                    bad += problems(row, who: who).map { "at \(width): \($0)" }
+                    if row.buttons.count != 3 || zip(row.buttons, start.buttons).contains(where: { abs(($0.frame.minX - row.column.maxX) - ($1.frame.minX - start.column.maxX)) > 0.01 || $0.frame.size != $1.frame.size || abs(($0.frame.minY - row.column.maxY) - ($1.frame.minY - start.column.maxY)) > 0.01 }) { bad.append("at \(width): a button moved or changed: \(row.buttons.map { "\(title($0)) \($0.frame)" }) in \(row.column), first \(start.buttons.map(\.frame)) in \(start.column)") }
+                    return shown(row, of: n)
+                }
+                for step in 0...200 {
+                    let width = 520 + Double(step) / 2, now = look(width)
+                    if now != last { turns.append((CGFloat(width), last, now)); last = now }
+                }
+                // Back and forth across each turn.
+                for turn in turns { for _ in 0..<5 { if look(Double(turn.0) - 0.5) != turn.1 || look(Double(turn.0)) != turn.2 { bad.append("at \(turn.0): not the same going back") } } }
+                check(bad.isEmpty && last == "\(n)" && measured > 200, "\(n) replying, room 520 to 620 points by halves: \(shown(start, of: n)) at 520" + turns.map { ", \($0.2) from \($0.0)" }.joined() + "; no button moved or wrapped (\(measured) looks, scrolled back up \(resettled) times)" + (bad.isEmpty ? "" : " — \(bad.count) problems, first: " + bad.prefix(3).joined(separator: "; ")))
+            }
+            // A room can't hold 999 open questions here, so this one is worked out from measured sizes.
+            let space = 520 - 48 - 24 - button("Questions ↑ 999").width - button("Last read ↑").width - button("Back to recent ↓").width
+            check(fitting(6, in: space) >= 1, String(format: "even “Questions ↑ 999” beside Last read and Back to recent leaves %.1f points at the narrowest width: Ari and %d avatar(s), +%d", space, fitting(6, in: space), 6 - fitting(6, in: space)))
+            defaults.set(520.0, forKey: widthKey); pump(0.3)
+        }
+
         // MARK: 3. Drawn frames while teammates start and finish: each is one of the settled pictures
         func bytes(_ rep: NSBitmapImageRep?) -> Data { rep.flatMap { r in r.bitmapData.map { Data(bytes: $0, count: r.bytesPerRow * r.pixelsHigh) } } ?? Data() }
         if wanted("frames") {
@@ -390,7 +448,7 @@ private struct Row {
                 let quiet = try firstRow(); replying(0, [0, 1, 2, 3, 4, 5]); pump(0.6)
                 check(try firstRow().buttons.map(\.frame) == quiet.buttons.map(\.frame), "\(choice.rawValue), Reduce Motion \(still ? "on" : "off"): the buttons stay put when the first reply starts")
                 // Scrolled back to finished replies, so what is behind the row stays the same.
-                let row = try firstRow(), first = row.buttons[0].frame, pillArea = CGRect(x: row.column.minX + 24 + 35, y: first.minY - 1, width: first.minX - 4 - row.column.minX - 59, height: 28).integral
+                let row = try firstRow(), first = row.buttons[0].frame, pillArea = CGRect(x: row.column.minX + 24 + 30, y: first.minY - 1, width: first.minX - 4 - row.column.minX - 54, height: 28).integral
                 let buttonArea = CGRect(x: first.minX, y: first.minY, width: row.buttons.last!.frame.maxX - first.minX, height: first.height).integral
                 let words = ui(0).rowFrames.frames.filter { $0.value.maxY > 0 && $0.value.minY < row.column.height - 70 }
                 var extra = 0, frames = 0, moved = 0, worst: CGFloat = 0
@@ -442,7 +500,8 @@ private struct Row {
             var bad: [String] = [], seen = Set<String>(), tried = 0
             for n in 1...6 {
                 let who = Array(authors.prefix(n))
-                for width in stride(from: CGFloat(38), through: 182, by: 3) {
+                // Every 3 points, and each avatar's exact width with half a point less.
+                for width in (Array(stride(from: CGFloat(31), through: 182, by: 3)) + (1...n).flatMap { [pillWidth($0, of: n), pillWidth($0, of: n) - 0.5] }).sorted() {
                     if window != nil { window.orderOut(nil); window.contentView = nil; window.close() }
                     host = PillHost(rootView: AnyView(Color.clear.frame(width: width, height: 28).overlay(alignment: .leading) { RoomReplyingLine(busy: true, replying: who, stopping: false, reduceMotion: true) }.frame(width: 300, height: 60, alignment: .leading)))
                     host.frame = NSRect(x: 0, y: 0, width: 300, height: 60)
@@ -453,7 +512,67 @@ private struct Row {
                     if abs(pill.frame.width - pillWidth(want, of: n)) > 0.6 || pill.frame.minX > 0.6 || pill.label != sentence(who) || pill.help != sentence(who) { bad.append("\(n) in \(width): \(pill), wanted \(want) avatars") }
                 }
             }
-            check(bad.isEmpty && seen.contains("Ari"), "one to six teammates at \(tried) widths from 38 to 182 points: as many avatars as fit, then Ari alone; seen \(seen.sorted().joined(separator: ", "))" + (bad.isEmpty ? "" : " — \(bad.count) problems, first: " + bad.prefix(2).joined(separator: "; ")))
+            check(bad.isEmpty && seen.contains("Ari"), "one to six teammates at \(tried) widths from 31 to 182 points: as many avatars as fit, then Ari alone; seen \(seen.sorted().joined(separator: ", "))" + (bad.isEmpty ? "" : " — \(bad.count) problems, first: " + bad.prefix(2).joined(separator: "; ")))
+        }
+
+        // MARK: 5b. What is drawn: the order, and Ari inside the pill all the way round
+        func lone(_ view: some View, look choice: ThemeChoice = .midnight) {
+            if window != nil { window.orderOut(nil); window.contentView = nil; window.close() }
+            host = PillHost(rootView: AnyView(Color.clear)); host.frame = NSRect(x: 0, y: 0, width: 300, height: 60)
+            window = PillWindow(contentRect: host.bounds, styleMask: [.titled], backing: .buffered, defer: false); window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
+            theme(choice); pump(0.05)
+            // Shown in a window that is already open, as a reply starting is.
+            host.rootView = AnyView(view.frame(width: 300, height: 60, alignment: .leading).environment(\.colorScheme, choice == .parchment ? .light : .dark)); pump(0.1)
+        }
+        func line(_ who: [String], still: Bool = true) -> RoomReplyingLine { RoomReplyingLine(busy: true, replying: who, stopping: false, reduceMotion: still) }
+        if wanted("drawn") {
+            func avatar(_ k: Int) -> Data { bytes(capture(CGRect(x: 29 + CGFloat(k) * 22.5 + 3, y: 23, width: 14, height: 14))) }
+            var single: [String: Data] = [:]
+            for who in ordered { lone(line([who])); single[who] = avatar(0) }
+            check(Set(single.values).count == 6, "six teammates, six different avatars drawn")
+            for n in 1...6 {
+                let late = ordered.suffix(n).reversed().map { Message(author: $0, text: "Reply", state: "streaming") }
+                lone(line(RoomReplyingLine.replying(in: late, row: row)))
+                let wrong = ordered.suffix(n).enumerated().filter { avatar($0.offset) != single[$0.element] }.map(\.element)
+                check(wrong.isEmpty, "\(n) arriving in reverse: the avatars drawn are in the teammate row's order" + (wrong.isEmpty ? "" : ", but not " + wrong.joined(separator: ", ")))
+            }
+            /// Rows (or columns) of the window with anything drawn in them, in points, at 2x.
+            func ink(_ rect: CGRect, than blank: NSBitmapImageRep) -> CGRect? {
+                guard let now = capture(rect), let a = now.bitmapData, let b = blank.bitmapData else { return nil }
+                var box = CGRect.null
+                for y in 0..<now.pixelsHigh { for x in 0..<now.pixelsWide { let i = y * now.bytesPerRow + x * 4; if (0..<3).contains(where: { abs(Int(a[i + $0]) - Int(b[i + $0])) > 10 }) { box = box.union(CGRect(x: CGFloat(x) / 2, y: CGFloat(y) / 2, width: 0.5, height: 0.5)) } } }
+                return box.isNull ? nil : box
+            }
+            let area = CGRect(x: 0, y: 0, width: 29, height: 60)   // up to the first avatar
+            for choice in [ThemeChoice.midnight, .parchment, .phosphor] {
+                theme(choice)
+                // The same pill with nobody drawn in it is the blank to compare with.
+                lone(Color.clear.frame(width: 100, height: 25).background(SilkwireTheme.canvas.opacity(0.92), in: Capsule()), look: choice); let blank = capture(area)!
+                lone(line(["Claude"]), look: choice); let upright = ink(area, than: blank) ?? .zero
+                check(upright.height > 20 && upright.width > 20 && upright.height <= 25 && upright.minY >= 17.5 && upright.maxY <= 42.5, "\(choice.rawValue), still: Ari is \(upright.width) × \(upright.height) points, bigger than the 20-point avatars and inside the pill")
+                lone(line(["Claude"], still: false), look: choice)
+                var turned = Set<Data>(), reach = CGRect.null
+                let end = Date().addingTimeInterval(2.2)
+                while Date() < end { pump(0.02); turned.insert(bytes(capture(area))); if let box = ink(area, than: blank) { reach = reach.union(box) } }
+                check(turned.count > 20 && reach.minY >= 17.5 && reach.maxY <= 42.5, "\(choice.rawValue), turning: in \(turned.count) different frames she stays inside the pill (\(reach.minY - 17.5) to \(reach.maxY - 17.5) of 25)")
+            }
+        }
+
+        // MARK: 5c. Close-ups of the pill beside Last read, six times the size
+        if wanted("closeup") {
+            for own in [true, false] {
+                if !own { try TeammateAvatarPictures.shared.reset("codex") }
+                for choice in [ThemeChoice.midnight, .parchment, .phosphor] {
+                    theme(choice)
+                    for (name, who) in [("six", ordered), ("grok", ["Grok"])] {
+                        let picture = ImageRenderer(content: HStack(spacing: 8) { line(who); Button("Last read ↑") {}.buttonStyle(SoftAccentButtonStyle()) }.tint(SilkwireTheme.accent).frame(width: name == "grok" ? 190 : 300, alignment: .leading).padding(8).background(Color(nsColor: SilkwireTheme.windowNSColor)).environment(\.colorScheme, choice == .parchment ? .light : .dark))
+                        picture.scale = name == "grok" ? 16 : 6
+                        var image: CGImage?; host.effectiveAppearance.performAsCurrentDrawingAppearance { image = picture.cgImage }
+                        if let shots, let image { try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!.write(to: shots.appendingPathComponent("closeup-\(choice.rawValue)-\(name)\(own ? "-own-picture" : "").png")); print("SHOT closeup \(choice.rawValue) \(name)") }
+                    }
+                }
+            }
+            try TeammateAvatarPictures.shared.change("codex", from: faceFile)
         }
 
         // MARK: 6. Pictures

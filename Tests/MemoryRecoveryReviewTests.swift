@@ -11,7 +11,7 @@ import Foundation
             if value { print("PASS: " + label) }
             else { failures += 1; print("FAIL: " + label) }
         }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("MemoryRecoveryReview-" + UUID().uuidString).resolvingSymlinksInPath()
+        let root = SilkwireTemporary.directory.appendingPathComponent("MemoryRecoveryReview-" + UUID().uuidString).resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ConversationStore(directory: root)
         let project = store.activeProject!.id
