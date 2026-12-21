@@ -29,7 +29,7 @@ import Foundation
     @MainActor static func main() async throws {
         setbuf(stdout, nil)
         let baseline = ProcessInfo.processInfo.environment["FUTURE_BRIEFING_EXPECT_MISSING"] == "1"
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("Future-Briefing-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("Future-Briefing-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let now = Date()
         let futureID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!

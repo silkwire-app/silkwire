@@ -165,7 +165,7 @@ enum MeasureSections {
         defer { SilkwireDefaults.store.removeObject(forKey: fullSwitchKey) }
         let oldGrok = GrokSeat.current, oldBrief = AgentBriefing.folderOverride
         defer { GrokSeat.activate(oldGrok); AgentBriefing.folderOverride = oldBrief; UserIdentity.invalidate() }
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("LeanMeasure-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("LeanMeasure-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = root.appendingPathComponent("library")
         try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
@@ -298,7 +298,7 @@ enum MeasureSections {
             "teammates": report, "totalBytes": totals.values.reduce(0, +),
         ]
         let data = try JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys])
-        let out = ProcessInfo.processInfo.environment["LEAN_MEASURE_OUT"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory.appendingPathComponent("lean-measure-\(UUID().uuidString).json")
+        let out = ProcessInfo.processInfo.environment["LEAN_MEASURE_OUT"].map { URL(fileURLWithPath: $0) } ?? SilkwireTemporary.directory.appendingPathComponent("lean-measure-\(UUID().uuidString).json")
         try data.write(to: out)
         print("WROTE " + out.path)
         for agent in everyone { print("\(agent): " + (report[agent] as! [String: Any])["turns"].map { ($0 as! [[String: Any]]).map { "\($0["totalBytes"]!)" }.joined(separator: " / ") }! + " bytes per turn") }

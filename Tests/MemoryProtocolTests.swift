@@ -29,7 +29,7 @@ import Foundation
         try check(TeamMemory.extract(from: "<<REMEMBER {bad}>>").text == "<<REMEMBER {bad}>>", "malformed completed markers remain diagnosable")
         try check(TeamMemory.visibleText("Normal <text> and <<other>>", streaming: true) == "Normal <text> and <<other>>", "ordinary angle brackets are preserved")
 
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("memory-protocol-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.appendingPathComponent("memory-protocol-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         var project = Project(); project.name = "Synthetic protocol"

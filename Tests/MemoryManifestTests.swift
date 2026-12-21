@@ -54,7 +54,7 @@ import Foundation
         check(tinyLimit.manifest.notes.isEmpty && tinyLimit.manifest.omittedNotes == crowd.count, "nothing is claimed when nothing fits")
 
         // End to end: what the provider accepted, what it refused, and a restart.
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-memory-manifest-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("silkwire-memory-manifest-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = root.appendingPathComponent("library")
         try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)

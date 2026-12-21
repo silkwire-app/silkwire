@@ -457,32 +457,49 @@ enum DecisionsPage {
     /// that aren't themselves corrections (those travel in their own block) are candidates, and
     /// only when they match the message. Nil when there is no page and no note matches.
     static func briefing(page: LibraryPage?, notes: [MemoryNote], query: String, obsolete: [DailyPage.Obsolete]) -> Briefing? {
+        briefing(page: page, notes: notes, query: query, restates: { text in obsolete.contains { DailyPage.restates(text, $0) } }, scorer: { query, corpus, share in
+            let terms = Recall.terms(query, corpus: corpus, commonShare: share)
+            return { Recall.match(terms, in: $0) }
+        })
+    }
+    /// round-end-freeze-fix: the same section, read through RecallIndex (`restater` is the session's
+    /// checker for this briefing's `obsolete`). Same entries, same scores, same order.
+    static func briefing(page: LibraryPage?, notes: [MemoryNote], query: String, session: RecallSession, restater: RecallSession.Restater) -> Briefing? {
+        briefing(page: page, notes: notes, query: query, restates: { restater.restatesAny($0) }, scorer: { query, corpus, share in
+            let terms = session.terms(query, corpus: corpus.map(session.text), commonShare: share)
+            return { session.match(terms, in: session.text($0)) }
+        })
+    }
+    /// `restates(text)`: `obsolete.contains { DailyPage.restates(text, $0) }`. `scorer`: Recall.terms over
+    /// a corpus, giving Recall.match with those terms.
+    private static func briefing(page: LibraryPage?, notes: [MemoryNote], query: String, restates: (String) -> Bool,
+                                 scorer: (String, [String], Double) -> (String) -> (score: Double, distinctive: Bool)) -> Briefing? {
         let all = page.map { entries($0.body) } ?? []
         // fix-1: a heading, a line or a note that repeats a corrected or forgotten note never
         // travels, nor counts toward a match.
-        func excluded(_ line: String) -> Bool { DailyPage.isHeld(line) || obsolete.contains { DailyPage.restates(line, $0) } }
+        func excluded(_ line: String) -> Bool { DailyPage.isHeld(line) || restates(line) }
         let decisionNotes = notes.filter { $0.kind == noteKind && !$0.isOutdated && !$0.isPrivate && $0.corrects == nil }
             .sorted { $0.createdAt > $1.createdAt }
         // A word most entries share is still about the message here (a page of welcome-card
         // decisions, say): only conversational words are never enough. Rarer words rank higher,
         // and entries far weaker than the best are cut (relativeCut).
-        let terms = Recall.terms(query, corpus: all.map { ($0.headings.filter { !excluded($0) } + [$0.text]).joined(separator: "\n") } + decisionNotes.map(\.text), commonShare: 1)
+        let match = scorer(query, all.map { ($0.headings.filter { !excluded($0) } + [$0.text]).joined(separator: "\n") } + decisionNotes.map(\.text), 1)
         var scored: [(item: Briefing.Item, score: Double)] = []
         var held = 0
         for (index, entry) in all.enumerated() {
             let lines = entry.text.components(separatedBy: "\n")
-            if lines.contains(where: DailyPage.isHeld) || obsolete.contains(where: { DailyPage.restates(entry.text, $0) }) { held += 1; continue }
+            if lines.contains(where: DailyPage.isHeld) || restates(entry.text) { held += 1; continue }
             let headings = entry.headings.filter { !excluded($0) }
             let heading = shownHeading(entry).flatMap { excluded($0) ? nil : $0 }
-            let match = Recall.match(terms, in: (headings + [entry.text]).joined(separator: "\n"))
-            scored.append((Briefing.Item(index: index, heading: heading, text: entry.text, title: entry.title), match.distinctive ? match.score : 0))
+            let found = match((headings + [entry.text]).joined(separator: "\n"))
+            scored.append((Briefing.Item(index: index, heading: heading, text: entry.text, title: entry.title), found.distinctive ? found.score : 0))
         }
         var noteMatches: [(item: Briefing.Item, score: Double)] = []
         for (position, note) in decisionNotes.enumerated() {
             if excluded("- " + note.text) { held += 1; continue }
-            let match = Recall.match(terms, in: note.text)
-            guard match.distinctive, match.score > 0 else { continue }
-            noteMatches.append((Briefing.Item(index: all.count + position, heading: nil, text: MemoryCapsule.noteEntry(note), title: noteTitle(note.text), note: note.id), match.score))
+            let found = match(note.text)
+            guard found.distinctive, found.score > 0 else { continue }
+            noteMatches.append((Briefing.Item(index: all.count + position, heading: nil, text: MemoryCapsule.noteEntry(note), title: noteTitle(note.text), note: note.id), found.score))
         }
         let best = (scored + noteMatches).map(\.score).max() ?? 0
         let ranked = (scored + noteMatches).filter { $0.score > 0 && $0.score >= best * relativeCut }
@@ -560,11 +577,16 @@ enum Recall {
     /// nil when no line matches a distinctive term.
     static func passage(_ body: String, terms: Terms, limit: Int = windowLimit, skip: (String) -> Bool) -> (text: String, score: Double)? {
         let lines = body.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
-        let usable = lines.indices.filter { !skip(lines[$0]) }
-        guard !usable.isEmpty else { return nil }
-        let found: [Int: Set<String>] = Dictionary(uniqueKeysWithValues: usable.map { i in
-            let prepared = prepare(lines[i]); return (i, Set(terms.words.filter { matches($0, prepared) }))
+        return passage(lines: lines, terms: terms, limit: limit, skipAt: { skip(lines[$0]) }, foundAt: { i in
+            let prepared = prepare(lines[i]); return Set(terms.words.filter { matches($0, prepared) })
         })
+    }
+    /// round-end-freeze-fix: the same passage from a page's lines as already split. `skipAt(i)` is
+    /// `skip(lines[i])`; `foundAt(i)` is the terms line `i` matches.
+    static func passage(lines: [String], terms: Terms, limit: Int = windowLimit, skipAt: (Int) -> Bool, foundAt: (Int) -> Set<String>) -> (text: String, score: Double)? {
+        let usable = lines.indices.filter { !skipAt($0) }
+        guard !usable.isEmpty else { return nil }
+        let found: [Int: Set<String>] = Dictionary(uniqueKeysWithValues: usable.map { i in (i, foundAt(i)) })
         func weight(_ set: Set<String>) -> Double { set.reduce(0) { $0 + (terms.weight[$1] ?? 0) } }
         // The center: the line whose neighbourhood (two usable lines either side) covers the most.
         var best: (position: Int, score: Double, own: Double)?
@@ -602,9 +624,9 @@ enum Recall {
         if chosen.count == 1 { chosen[0] = clipped(chosen[0], to: limit) }
         // The heading this stretch sits under, when it isn't already in it, and never one that
         // repeats a corrected or forgotten note (fix-1): then the stretch goes without a heading.
-        if let heading = lines[..<usable[low]].last(where: { DecisionsPage.headingLevel($0.trimmingCharacters(in: .whitespaces)) != nil }),
-           !skip(heading), size + heading.utf16.count + 1 <= limit + 120 {
-            chosen.insert(heading, at: 0)
+        if let at = lines[..<usable[low]].lastIndex(where: { DecisionsPage.headingLevel($0.trimmingCharacters(in: .whitespaces)) != nil }),
+           !skipAt(at), size + lines[at].utf16.count + 1 <= limit + 120 {
+            chosen.insert(lines[at], at: 0)
         }
         let first = usable[low] + 1, last = usable[high] + 1
         let whole = first == 1 && last == lines.count && chosen.count == lines.count
@@ -620,6 +642,10 @@ enum Recall {
     /// The same page, its body without those lines.
     static func withoutObsolete(_ page: LibraryPage, obsolete: [DailyPage.Obsolete]) -> LibraryPage {
         var copy = page; copy.body = withoutObsolete(page.body, obsolete: obsolete); return copy
+    }
+    /// round-end-freeze-fix: the same, through RecallIndex (`restater` checks this briefing's `obsolete`).
+    static func withoutObsolete(_ page: LibraryPage, restater: RecallSession.Restater) -> LibraryPage {
+        var copy = page; copy.body = page.body.components(separatedBy: "\n").filter { !restater.skip($0) }.joined(separator: "\n"); return copy
     }
 
     /// Pages that match the message on a distinctive term, strongest passage first, each with
@@ -642,6 +668,10 @@ enum Recall {
                 if !opening.isEmpty { ranked.append((page, opening, match(terms, in: page.title).score, whole.score)) }
             }
         }
+        return strongest(ranked)
+    }
+    private static func strongest(_ found: [(page: LibraryPage, passage: String, score: Double, total: Double)]) -> [(page: LibraryPage, passage: String)] {
+        var ranked = found
         ranked.sort { a, b in
             if a.score != b.score { return a.score > b.score }
             if a.total != b.total { return a.total > b.total }
@@ -651,5 +681,28 @@ enum Recall {
         // when the stronger pages are too long to fit: it never takes their place.
         let best = ranked.first?.score ?? 0
         return ranked.filter { $0.score >= best * pageRelativeCut }.map { ($0.page, $0.passage) }
+    }
+    /// round-end-freeze-fix: `pages(_:query:obsolete:)` read through RecallIndex: each page's words and
+    /// lines as kept, the message and `restater`'s notes matched fresh. Same pages, passages and order.
+    static func pages(_ pages: [LibraryPage], query: String, session: RecallSession, restater: RecallSession.Restater) -> [(page: LibraryPage, passage: String)] {
+        let kept = pages.map(session.page)
+        let terms = session.terms(query, corpus: kept.map(\.whole), commonShare: 0.2)
+        guard !terms.terms.distinctive.isEmpty else { return [] }
+        var ranked: [(page: LibraryPage, passage: String, score: Double, total: Double)] = []
+        for (page, entry) in zip(pages, kept) {
+            let whole = session.match(terms, in: entry.whole)
+            guard whole.distinctive else { continue }
+            if let found = passage(lines: entry.lines, terms: terms.terms, skipAt: { restater.skip(entry.lines[$0], entry.lineTexts[$0]) },
+                                   foundAt: { Set(session.found(terms, in: entry.lineTexts[$0])) }) {
+                ranked.append((page, found.text, found.score, whole.score))
+            } else {
+                let title = session.match(terms, in: session.text(page.title))
+                guard title.distinctive else { continue }
+                // Matched by its title alone: its opening says what it is.
+                let opening = MemoryCapsule.excerpt(page.body.components(separatedBy: "\n").filter { !restater.skip($0) }.joined(separator: "\n"), limit: windowLimit)
+                if !opening.isEmpty { ranked.append((page, opening, title.score, whole.score)) }
+            }
+        }
+        return strongest(ranked)
     }
 }

@@ -8,7 +8,7 @@ import Foundation
         if condition { print("PASS: " + name) } else { failures += 1; print("FAIL: " + name) }
     }
     @MainActor static func main() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("RoomStoreWiringTests-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.appendingPathComponent("RoomStoreWiringTests-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var second = UUID(), project = UUID()
         do {

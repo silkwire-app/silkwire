@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CHECKER = ROOT / "Scripts/release-update.swift"
 FEED = "https://silkwire.si/updates/appcast.xml"
-FIELDS = ("Sparkle:", "Public update key:", "Feed:", "Build:")
+FIELDS = ("Sparkle:", "Public update key:", "Feed:", "Build:", "Oldest macOS:")
 passed = failed = 0
 
 
@@ -87,7 +87,7 @@ def main():
                 subprocess.run(["/usr/bin/ditto", "--norsrc", sdk / "Sparkle.framework", contents / "Frameworks/Sparkle.framework"], check=True)
             info = {"CFBundleExecutable": "Silkwire", "CFBundleIdentifier": "app.silkwire.mac", "CFBundleName": "Silkwire Beta",
                     "CFBundleDisplayName": "Silkwire Beta", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "2026.12.14",
-                    "SilkwireEdition": "beta", "SilkwireLibraryFormat": "sqlite-3-workspace-5",
+                    "LSMinimumSystemVersion": "14.0", "SilkwireEdition": "beta", "SilkwireLibraryFormat": "sqlite-3-workspace-5",
                     "SURequireSignedFeed": True, "SUVerifyUpdateBeforeExtraction": True,
                     "SUEnableAutomaticChecks": True, "SUAllowsAutomaticUpdates": False}
             if build is not None:
@@ -134,6 +134,21 @@ def main():
         refuses("the executable doesn't load Sparkle", fixture(executable=without_sparkle),
                 "Sparkle: Contents/MacOS/Silkwire doesn't load Sparkle", "Sparkle:")
 
+        print("== oldest macOS", flush=True)
+        def helper(needs):
+            def add(app):
+                folder = app / "Contents/Helpers"; folder.mkdir()
+                subprocess.run(["/usr/bin/clang", "-arch", "arm64", f"-mmacosx-version-min={needs}", source, "-o", folder / "silkwire-update-helper"], check=True)
+            return add
+        accepts("an update helper that runs on macOS 14", fixture(edit=helper("14.0")))
+        refuses("an update helper that needs macOS 27.2 (builds 18 and 19)", fixture(edit=helper("27.2")),
+                "Oldest macOS: Contents/Helpers/silkwire-update-helper needs macOS 27.2, but the app says 14.0", "Oldest macOS:")
+        def no_minimum(app):
+            path = app / "Contents/Info.plist"
+            info = plistlib.loads(path.read_bytes()); del info["LSMinimumSystemVersion"]
+            path.write_bytes(plistlib.dumps(info))
+        refuses("no LSMinimumSystemVersion", fixture(edit=no_minimum), "Oldest macOS: LSMinimumSystemVersion is missing", "Oldest macOS:")
+
         print("== public update key", flush=True)
         refuses("no SUPublicEDKey", fixture(key=None), "Public update key: SUPublicEDKey is missing", "Public update key:")
         refuses("a different (wrong) key", fixture(key=other_key), "isn't the release key in", "Public update key:")
@@ -160,7 +175,7 @@ def main():
 
         print("== everything wrong at once (an ordinary development --beta build)", flush=True)
         code, out = verify(fixture(build="1", feed=None, key=None, sparkle=False, executable=without_sparkle)); print(out, end="")
-        say(code != 0 and all(f in out for f in FIELDS), "refused, naming all four fields")
+        say(code != 0 and all(f in out for f in FIELDS[:4]), "refused, naming all four release fields")
 
         print("== prepare and check refuse before any lock, download, Keychain or signature", flush=True)
         missing_sdk = scratch / "no-sdk"

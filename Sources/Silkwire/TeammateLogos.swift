@@ -66,6 +66,11 @@ enum TeammateLogo: Equatable, CaseIterable {
     var scale: CGFloat {
         switch self { case .openClaw: return 0.68; case .claude: return 0.58; case .openAI: return 1.0; case .grok: return 0.58 }
     }
+    /// The same for an avatar that fills more of its circle (the replying pill): each mark's farthest
+    /// tip still ends inside the circle's own thin ring.
+    var snugScale: CGFloat {
+        switch self { case .openClaw: return 0.80; case .claude: return 0.74; case .openAI: return 1.55; case .grok: return 0.62 }
+    }
     /// How far the mark reaches from the file's center, as a share of half the file's width
     /// (1.0 = touches the middle of an edge; 1.414 = reaches a corner, like Grok's diagonal tips).
     /// Drawn reach = reach × scale; it must stay inside the round tile with room to spare.
@@ -111,6 +116,8 @@ struct TeammateLogoAvatar: View {
     /// The letter avatar's name when there's no picture and no mark (the seat's name otherwise).
     var name: String? = nil
     var size: CGFloat = 40
+    /// The mark fills more of its circle; the circle and its ring stay as they are.
+    var snug = false
     /// The Permissions row mark (the Dec 1 sketch). Kept off AgentWebAccess's source so that
     /// file does not grow a 26 pt page title.
     static let settingsRow: CGFloat = 26
@@ -127,12 +134,12 @@ struct TeammateLogoAvatar: View {
             } else if let logo = TeammateLogo.forAgent(agent), let image = logo.image(dark: dark) {
                 Image(nsImage: image)
                     .resizable().renderingMode(.original).interpolation(.high).scaledToFit()
-                    .frame(width: size * logo.scale, height: size * logo.scale)
+                    .frame(width: size * (snug ? logo.snugScale : logo.scale), height: size * (snug ? logo.snugScale : logo.scale))
                     .frame(width: size, height: size)
                     .background(Color(rgb: logo.tile(dark: dark)), in: Circle())
                     .overlay(Circle().strokeBorder(SettingsInk.line2, lineWidth: size > 50 ? 1.5 : 1))
             } else {
-                TeammateAvatar(name: name ?? names[agent] ?? agent, size: size)
+                TeammateAvatar(name: name ?? names[agent] ?? agent, size: size, snug: snug)
             }
         }
         .accessibilityHidden(true)

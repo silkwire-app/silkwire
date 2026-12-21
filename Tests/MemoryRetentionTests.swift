@@ -23,7 +23,7 @@ import Foundation
 
     @MainActor static func main() async throws {
         setbuf(stdout, nil)
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("silkwire-memory-retention-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("silkwire-memory-retention-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         func notes(_ count: Int, kind: (Int) -> String) -> [MemoryNote] {

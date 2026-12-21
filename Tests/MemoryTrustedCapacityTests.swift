@@ -29,7 +29,7 @@ import Foundation
 @main struct MemoryTrustedCapacityTests {
     @MainActor static func main() async throws {
         setbuf(stdout, nil)
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("memory-capacity-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("memory-capacity-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let stage = WorkspaceEnvironment(staging: true, library: root)
         let source = stage.sources.appendingPathComponent("fixture")

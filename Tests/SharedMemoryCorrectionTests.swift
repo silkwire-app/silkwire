@@ -202,7 +202,7 @@ private final class RefuseCorrectionSave: WorkspacePersister, @unchecked Sendabl
     }
     @MainActor static func main() async throws {
         setbuf(stdout, nil)
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("SharedMemoryCorrection-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("SharedMemoryCorrection-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         AgentBriefing.folderOverride = root.appendingPathComponent("Synthetic About You"); AgentBriefing.usePreferencesBackstop = false
         let legacy = try JSONDecoder().decode(MemoryNote.self, from: Data(#"{"id":"E621E1F8-C36C-495A-93FC-0C247A3E6E5F","kind":"decision","text":"Legacy note","author":"Jason","createdAt":0}"#.utf8))

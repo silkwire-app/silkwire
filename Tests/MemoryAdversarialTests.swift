@@ -31,7 +31,7 @@ import Foundation
         setbuf(stdout, nil)
         var failures = 0
         func check(_ ok: Bool, _ name: String, _ detail: String = "") { print("REVIEW | \(ok ? "PASS" : "FAIL") | \(name) | \(detail)"); if !ok { failures += 1 } }
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("memory-review-" + UUID().uuidString)
+        let root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("memory-review-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         // Never read the real About You profile: note entries name the user by profile name.

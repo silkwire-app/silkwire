@@ -331,7 +331,9 @@ do {
         let testFlags = offscreenRehearsal ? ["-D", "SILKWIRE_UPDATER_TEST", "-D", "SILKWIRE_OFFSCREEN_REHEARSAL",
             root.appendingPathComponent("Sources/Silkwire/AgentTestOffscreen.swift").path] : (updaterTest ? ["-D", "SILKWIRE_UPDATER_TEST"] : [])
         // The helper uses macros too (@TaskLocal), so it needs the same nested-sandbox rule.
-        try run(toolchain.compiler, (NativeSandboxState.isSandboxed ? ["-disable-sandbox"] : []) + ["-sdk", toolchain.sdk, "-D", "SILKWIRE_INSTALLER_HELPER", "-O", "-parse-as-library", "-module-cache-path", moduleCache.path,
+        // Same oldest macOS as the app. Without -target the helper needs this Mac's macOS, and on an
+        // older one it can't start, so every in-app update stops (Beta builds 18 and 19).
+        try run(toolchain.compiler, (NativeSandboxState.isSandboxed ? ["-disable-sandbox"] : []) + ["-sdk", toolchain.sdk, "-target", "arm64-apple-macosx14.0", "-D", "SILKWIRE_INSTALLER_HELPER", "-O", "-parse-as-library", "-module-cache-path", moduleCache.path,
             root.appendingPathComponent("Sources/Silkwire/StagingInstaller.swift").path, root.appendingPathComponent("Sources/Silkwire/AppEdition.swift").path]
             // The helper runs outside the bundle (no Info.plist): it is built for its edition.
             + (beta ? ["-D", "SILKWIRE_HELPER_BETA"] : [])

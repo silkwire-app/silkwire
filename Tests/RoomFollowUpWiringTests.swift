@@ -35,7 +35,7 @@ import AppKit
     private final class Box { var transports: [FollowTransport] = [] }
     private let box: Box
     init(background: Bool = false) throws {
-        root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("RoomFollowUpWiring-" + UUID().uuidString)
+        root = SilkwireTemporary.directory.resolvingSymlinksInPath().appendingPathComponent("RoomFollowUpWiring-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var projectA = Project(); projectA.name = "Synthetic A"; projectA.participants = ["claude", "codex"]
         var projectB = Project(); projectB.name = "Synthetic B"; projectB.participants = ["claude", "codex"]

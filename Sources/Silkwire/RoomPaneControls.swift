@@ -344,37 +344,47 @@ struct RoomReplyingLine: View {
         guard busy else { return nil }
         return "Stopping " + (people.count == 1 ? people[0] : people.dropLast().joined(separator: ", ") + " and " + people[people.count - 1]) + "…"
     }
-    /// Ari (18) and the padding around it. The row under the chat is always this tall, so the
-    /// buttons beside the pill stay where they are when a reply starts or ends.
+    /// The row under the chat is always this tall, so the buttons beside the pill stay where they
+    /// are when a reply starts or ends.
     static let height: CGFloat = 28
-    /// The teammate row's avatar size (RoomRecipientChip).
-    static let avatar: CGFloat = 18
+    /// The pill itself: exactly as tall as Last read and Latest (SoftAccentButtonStyle).
+    static let pill: CGFloat = 25
+    /// The avatars stop just short of the pill's edge, and sit as close to each other.
+    static let avatar: CGFloat = 20
+    static let gap: CGFloat = (pill - avatar) / 2
+    /// Ari is slightly bigger than the avatars. She sits just far enough in for her legs to clear the
+    /// pill's round end. Turning, her longest legs reach past the pill's edge by their hair-thin tips,
+    /// which the pill cuts off: she is never taller than it.
+    static let spider: CGFloat = 22
+    static let spiderCenter: CGFloat = 15.5, spiderWidth: CGFloat = 26.5
     private var line: String? { Self.spoken(busy: busy, replying: replying, stopping: stopping) }
     var body: some View {
         if let line {
             HStack(spacing: 0) {
                 // One Ari for every width, so it keeps turning while the avatars beside it change.
-                WorkingSpider(reduceMotion: reduceMotion)
+                WorkingSpider(reduceMotion: reduceMotion, size: Self.spider)
+                    .position(x: Self.spiderCenter, y: Self.pill / 2).frame(width: Self.spiderWidth)
                 ViewThatFits(in: .horizontal) {
                     ForEach(Array(stride(from: replying.count, to: 0, by: -1)), id: \.self) { count in avatars(count) }
-                    Color.clear.frame(width: 0, height: 0)
+                    Color.clear.frame(width: 2 * Self.spiderCenter - Self.spiderWidth, height: 0)
                 }
             }
-            .padding(.horizontal, 10).frame(height: Self.height)
+            .frame(height: Self.pill).clipShape(Capsule())
             .background(SilkwireTheme.canvas.opacity(0.92), in: Capsule())
             .contentShape(Capsule()).help(line)
             .accessibilityElement(children: .ignore).accessibilityLabel(line).accessibilityIdentifier("room.column.replying")
         }
     }
     /// The first `count` teammates' avatars, the same ones as in the teammate row (a picture of
-    /// their own included), then how many more there are.
+    /// their own included) with the mark drawn larger, then how many more there are.
     private func avatars(_ count: Int) -> some View {
-        HStack(spacing: 4) {
-            ForEach(replying.prefix(count), id: \.self) { InitialCircle(name: $0, size: Self.avatar) }
+        HStack(spacing: Self.gap) {
+            ForEach(replying.prefix(count), id: \.self) { InitialCircle(name: $0, size: Self.avatar, snug: true) }
             if count < replying.count {
                 Text("+\(replying.count - count)").font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(.secondary)
+                    .padding(.leading, 1.5).padding(.trailing, 5.5)   // clear of the pill's round end
             }
-        }.fixedSize().padding(.leading, 8)
+        }.fixedSize().padding(.horizontal, Self.gap)
     }
 }
 
